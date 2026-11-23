@@ -8,6 +8,15 @@ haechi 포크(elevation_mapping_cupy)의 주요 변경사항을 기록한다. �
 
 ## [Unreleased]
 
+## [v0.3.2] - 2026-11-23
+
+`Dev v0.3.2` — **지형 prior 파일이 없으면 ERROR 대신 info.** 짝: NAVI Dev v2.1.2(정상 매핑 저장 뒤 prior·계단 맞춤 로그 삭제).
+
+### Changed
+- `terrain_global_node`: `prior_file` 경로에 파일이 없으면 ERROR("terrain prior … not loaded") 대신 info 한 줄을 내고 prior 없이
+  돈다. NAVI orchestrator 가 정상 매핑 저장 뒤 `map_terrain_prior.pgm/yaml` 을 지우기 때문(이미 `map_terrain` = `/map` 에
+  들어 있어 전역 격자 결과가 같다 — 실 1F bag 지도 166만 칸 중 차이 0). 파일이 있는데 못 읽으면 여전히 ERROR.
+
 ## [v0.3.1] - 2026-11-20
 
 `Dev v0.3.1` — **계단 등록의 경사로 판정 임계 `ramp_mad_min` 0.010 → 0.006 m.** 짝: NAVI Dev v2.1.1.

@@ -131,7 +131,9 @@ localization 때는 `haechi_nav.launch.py terrain_prior:=$HOME/map_folder/<map>/
 로 넘긴다. 그러면 (1) 전역 격자 `/terrain/global_grid` 가 live 지형 > prior > `/map` 순으로 채워지고,
 (2) `terrain_map_loader` 가 같은 폴더의 `map_terrain.yaml` 을 `/map_server/load_map` 으로 올려 Nav2 의 `/map`
 자체를 elevation 2D 맵으로 바꾼다(orchestrator 가 `map.yaml` 을 다시 올려도 되돌린다; 끄려면
-`load_nav2_map:=false`). `terrain_prior` 를 안 주면 둘 다 동작하지 않고 Nav2 는 `map.yaml` 그대로다. 전역
+`load_nav2_map:=false`). `terrain_prior` 를 안 주면 둘 다 동작하지 않고 Nav2 는 `map.yaml` 그대로다. 경로만 주고
+파일이 없으면(NAVI orchestrator 가 정상 저장 뒤 prior 를 지운 지도) (1) 은 prior 없이 live 지형 > `/map` 으로 돌고(prior 는
+이미 `map_terrain` 에 들어 있어 결과가 같다, info 로그) (2) 는 그대로다. 전역
 costmap 은 `trinary_costmap: false` 여야 한다(`nav2_params_elevation.yaml` 기준; 기본 nav2_params 로는 비용 89 가
 벽이 된다).
 orchestrator 의 map_saved 검증은 필수 5종만 보므로 추가 파일이 있어도 통과하고, 지도 전송(rclone)은 폴더째 옮긴다.
