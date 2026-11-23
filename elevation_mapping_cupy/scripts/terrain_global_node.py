@@ -26,6 +26,8 @@ Parameters
                       cell. Merge order per cell: live terrain (judged) > prior > /map. Prior values are capped at
                       prior_cap (89): a baked prior is never a wall, only /map (SLAM walls) and live terrain/scan are.
                       Prior cells >= 100 (the SLAM walls copied into the bake) are dropped and left to /map.
+                      A path to a missing file = no prior (info, not an error): NAVI deletes the prior after a clean
+                      mapping save, since map_terrain (= /map via terrain_map_loader) already carries it.
 """
 import os
 
@@ -78,6 +80,12 @@ class TerrainGlobal(Node):
 
     def _load_prior(self, path, cap):
         if not path:
+            return None
+        path = os.path.expanduser(path)
+        if not os.path.isfile(path):
+            # NAVI orchestrator deletes the prior after a clean mapping save (2026-11-20): it is already baked into
+            # map_terrain (the /map the loader puts in), so the merge below is identical without it (1f map: 0 cells).
+            self.get_logger().info("no terrain prior at %s (baked into map_terrain): global grid = live terrain over /map" % path)
             return None
         try:
             import yaml
