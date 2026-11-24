@@ -5,6 +5,7 @@
 # another copy. Every top-level key must look like a node with ros__parameters (rcl's parser refuses anything else).
 #
 # Mapping (prior_record:=true stairs_record:=true)   stairs_prior_recorder -> stairs_fit -> map_stairs.yaml, map_terrain.*
+#                                                    (stairs flights AND ramp lanes: every slope the robot walked)
 # Navigation (stairs:=true stairs_map:=<map>/map_stairs.yaml)   stairs_prior_publisher -> terrain_grid_node (stairs_cost),
 #                                                              stairs_scan_filter (/scan -> /scan_nav), stairs_reclear
 
@@ -36,6 +37,11 @@ stairs_fit:
     stair_margin: 0.05
     clearance: 0.30        # points higher than this above the local surface are not ground [m]
     ramp_mad_min: 0.006    # a lane profile a straight line explains to within this is a plain ramp, not stairs [m]
+    ramps: true            # walked planar faces become ramp lanes (plane rms < rise_min / sqrt(12)), faces are split by
+                           # position + direction, hump tops join their two faces; false = the v0.3.2 fit, unchanged
+    ramp_lateral_margin: 0.10  # live margin of a ramp lane on each side = stairs_scan_filter dilate_cells x res [m]
+    strip_min: 0.82        # narrow stairs keep a live strip this wide (inscribed diameter 0.62 + 2 x 0.10): margin =
+                           # clip((width - strip_min) / 2, ramp_lateral_margin, stairs_prior_publisher.lateral_margin) [m]
 
 # ---- mapping: bake into map_terrain (haechi_terrain.terrain_map.merge_terrain_map). Not a ROS node.
 terrain_map_merge:

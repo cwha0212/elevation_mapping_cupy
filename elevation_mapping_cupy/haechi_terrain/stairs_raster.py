@@ -2,6 +2,10 @@
 
 Used by scripts/stairs_prior_publisher.py (the node that publishes it for terrain_grid_node) and by terrain_map (the bake
 of the registered stairs into map_terrain). What a segment is and why walls are cut: see the node's docstring.
+
+Ramp lanes (2026-11-24) are flights too (kind 'ramp', n = 2, tread = run - 0.20: the same end formula). Two optional keys of
+a flight change its raster: lateral_margin (its own, smaller margin) and top_to (the hump top it shares with another flight).
+Files without them rasterise exactly as before.
 """
 import json
 import os
@@ -20,6 +24,11 @@ def load(path):
 
 def s_end(f):
     return f["s0"] + (f["n"] - 1) * f["tread"] + 0.20
+
+
+def _lm(f, lateral_margin):
+    """Lateral margin of one flight: a flight may carry its own, smaller one (ramp lanes, narrow stairs: stairs_fit)."""
+    return min(lateral_margin, float(f["lateral_margin"])) if "lateral_margin" in f else lateral_margin
 
 
 def wall_mask(map_yaml, X, Y, margin):
@@ -67,7 +76,8 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
     for k, f in enumerate(flights):
         p0, ax, lat = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
         s = (X - p0[0]) * ax[0] + (Y - p0[1]) * ax[1]; l = (X - p0[0]) * lat[0] + (Y - p0[1]) * lat[1]
-        grid[(s >= f["s0"] - start_x.get(k, 0.0)) & (s <= s_end(f) + end_x.get(k, 0.0)) & (l >= f["l_lo"] + lateral_margin) & (l <= f["l_hi"] - lateral_margin)] = 100
+        lm = _lm(f, lateral_margin)
+        grid[(s >= f["s0"] - start_x.get(k, 0.0)) & (s <= s_end(f) + end_x.get(k, 0.0)) & (l >= f["l_lo"] + lm) & (l <= f["l_hi"] - lm)] = 100
     P = np.stack([X.ravel(), Y.ravel()], 1); n_land = 0
     land = np.zeros((H, W), bool)                          # landings: part of the staircase core (see wall cut below)
     for ids in groups:
@@ -79,19 +89,35 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
             if np.linalg.norm(bot - top) > max_landing:
                 continue
             e = [(pb + lb * fb["l_lo"] - pa) @ la, (pb + lb * fb["l_hi"] - pa) @ la]
-            lo, hi = max(fa["l_lo"], min(e)) + lateral_margin, min(fa["l_hi"], max(e)) - lateral_margin
+            ma, mb = _lm(fa, lateral_margin), _lm(fb, lateral_margin)  # the two flights' own strips (= node value w/o key)
+            lo, hi = max(fa["l_lo"] + ma, min(e) + mb), min(fa["l_hi"] - ma, max(e) - mb)
             if hi - lo < 0.5:
                 continue
             ta = (top - pa) @ la; tb = (bot - pa) @ la
             poly = [top + la * (lo - ta), top + la * (hi - ta), bot + la * (hi - tb), bot + la * (lo - tb)]
             lm = MPath(np.array(poly)).contains_points(P).reshape(H, W); grid[lm] = 100; land |= lm; n_land += 1
+    # hump tops (2026-11-24, stairs_fit.hump_tops): flight i walked up, then flight top_to walked down from the same top.
+    # The level stretch between the two crests is core like a landing: the 2D map draws an occupied line across it.
+    for i, f in enumerate(flights):
+        j = f.get("top_to")
+        if not j or not 1 <= j <= len(flights) or j - 1 == i:
+            continue
+        g = flights[j - 1]
+        pa, axa, la = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
+        pb, axb, lb = np.array(g["p0"]), np.array(g["axis"]), np.array(g["lat"])
+        ta = pa + axa * s_end(f); tb = pb + axb * s_end(g); ma, mb = _lm(f, lateral_margin), _lm(g, lateral_margin)
+        ea = [ta + la * (f["l_lo"] + ma), ta + la * (f["l_hi"] - ma)]
+        eb = [tb + lb * (g["l_lo"] + mb), tb + lb * (g["l_hi"] - mb)]
+        if la @ lb > 0:                                    # hump_tops pairs opposite faces (lat = rot90(axis): lb ~ -la), so
+            eb = eb[::-1]                                  # ea0 ea1 eb0 eb1 is already simple; reverse only for same-sense lats
+        lm = MPath(np.array([ea[0], ea[1], eb[0], eb[1]])).contains_points(P).reshape(H, W); grid[lm] = 100; land |= lm; n_land += 1
     n_wall = 0
     if map_yaml and os.path.isfile(map_yaml):
         core = land.copy()                                 # flights + landings: the 2D map draws risers/landing edges occupied there
         for f in flights:
             p0, ax, lat = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
             s = (X - p0[0]) * ax[0] + (Y - p0[1]) * ax[1]; l = (X - p0[0]) * lat[0] + (Y - p0[1]) * lat[1]
-            core |= (s >= f["s0"] - 0.1) & (s <= s_end(f) + 0.1) & (l >= f["l_lo"] + lateral_margin) & (l <= f["l_hi"] - lateral_margin)
+            core |= (s >= f["s0"] - 0.1) & (s <= s_end(f) + 0.1) & (l >= f["l_lo"] + _lm(f, lateral_margin)) & (l <= f["l_hi"] - _lm(f, lateral_margin))
         w = wall_mask(map_yaml, X, Y, wall_margin) & ~core
         n_wall = int((w & (grid >= 50)).sum()); grid[w] = 0
     return grid, x0, y0, n_land, n_wall

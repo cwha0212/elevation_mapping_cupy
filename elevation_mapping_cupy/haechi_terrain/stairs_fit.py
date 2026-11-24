@@ -18,6 +18,12 @@ closing, transitive flight merge on height overlap, same-walk traversal merge); 
 travelled distance (not time/frames, which fail at 0.3 m/s on stairs) and carved above 0.30 m on sloped stretches; the
 ramp is a RANSAC line through the lane's low-quantile profile (slope 0.25-1.2) and the plane axis uses ramp inliers only.
 
+Ramps (2026-11-24): a walked face whose surface is a plane (fit_ramp: least-squares plane, RMS residual below
+rise_min / sqrt(12)) is registered as a ramp LANE in the same flight schema instead of being dropped, so the 2D map and
+the navigation-time nodes treat it exactly like a staircase segment; faces are split by position and direction
+(_same_flight strict), and the level top between an up face and the opposite down face joins the segment (hump_tops).
+ramps: false in stairs.yaml restores the v0.3.2 fit.
+
 Port of haechi_sim/scripts/terrain_stairs.py steps 2-3 (offline: 6/6 flights, residual MAD 4-6 cm on that bag), made
 self-contained (numpy + scipy) so the mapping recorder can run it at save time.
 
@@ -46,7 +52,11 @@ DEFAULTS = dict(sensor_height=0.74, min_slope=0.2, min_run=0.6, rise_min=0.10, r
                 # 0.010 -> 0.006 (2026-11-20): with the smoother LIO z of the new IMU covariance (NAVI v2.1.0) real 1F bag
                 # flights came down to 0.006-0.009 m and 0-2 of 6 fell out as "plain ramp" per run; 0.006 registers 6/6 on
                 # every recorded run. Margin over the synthetic ramps is now 1 mm (0.005), not 2x.
-                ramp_mad_min=0.006)
+                ramp_mad_min=0.006,
+                # ramp lanes (2026-11-24, see fit_ramp): walked planar faces are registered like flights instead of dropped,
+                # faces are split by position and direction, hump tops join their two faces, narrow stairs keep a strip the
+                # robot fits in. ramps=False is the v0.3.2 fit, unchanged.
+                ramps=True, ramp_lateral_margin=0.10, strip_min=0.82)
 DEFAULTS.update(config.load("stairs_fit"))      # config/setups/haechi/stairs.yaml wins
 
 
@@ -88,14 +98,23 @@ def find_flights(t, foot, min_slope=0.2, min_run=0.6, close_m=0.3):
     return trav, z, slope
 
 
-def _same_flight(a, b, zl, zh, fl):
-    """Segment a->b (uphill) with heights zl..zh lies on flight fl: collinear within 25 deg / 1.5 m, heights overlap."""
+def _same_flight(a, b, zl, zh, fl, strict=False):
+    """Segment a->b (uphill) with heights zl..zh lies on flight fl: collinear within 25 deg / 1.5 m, heights overlap.
+    strict (2026-11-24): a face is the graph of a monotone z(s), so two walks of ONE face that share heights also share
+    the uphill direction and overlap along the axis. Without it the four faces of two humps in a line (stairs up/down,
+    ramp up/down: opposite faces cos -0.99, same-direction faces 3.5 m apart) merged into one 7.9 m "flight"."""
     fa, fb = np.array(fl["p0"]), np.array(fl["p1"])
     d = fb - fa; L = np.linalg.norm(d); u = d / max(L, 1e-6); lat = np.array([-u[1], u[0]])
-    v = b - a; cosang = abs(v @ u) / max(np.linalg.norm(v), 1e-6)
+    v = b - a; cosang = (v @ u) / max(np.linalg.norm(v), 1e-6)
+    if not strict:
+        cosang = abs(cosang)
     off = max(abs((a - fa) @ lat), abs((b - fa) @ lat))
     ov = min(zh, fl["z_hi"]) - max(zl, fl["z_lo"])
-    return cosang > math.cos(math.radians(25)) and off < 1.5 and ov > 0.3 * min(zh - zl, fl["z_hi"] - fl["z_lo"])
+    same = cosang > math.cos(math.radians(25)) and off < 1.5 and ov > 0.3 * min(zh - zl, fl["z_hi"] - fl["z_lo"])
+    if same and strict:
+        sa, sb = sorted(((a - fa) @ u, (b - fa) @ u))
+        same = min(sb, L) > max(sa, 0.0)
+    return bool(same)
 
 
 def _absorb(fl, a, b, zl, zh, trav):
@@ -107,8 +126,9 @@ def _absorb(fl, a, b, zl, zh, trav):
     fl["trav"] += trav
 
 
-def merge_traversals(trav, walk_gap_s=3.0):
-    """Same flight walked several times -> one flight (collinear within 1.5 m / 25 deg, overlapping heights)."""
+def merge_traversals(trav, walk_gap_s=3.0, strict=False):
+    """Same flight walked several times -> one flight (collinear within 1.5 m / 25 deg, overlapping heights; strict: also
+    the same uphill direction and overlapping along the axis, see _same_flight)."""
     flights = []
     for tr in trav:
         a, b = np.array(tr["p0"]), np.array(tr["p1"])
@@ -116,7 +136,7 @@ def merge_traversals(trav, walk_gap_s=3.0):
         if not tr["up"]:
             a, b = b, a
         for fl in flights:
-            if _same_flight(a, b, zl, zh, fl):
+            if _same_flight(a, b, zl, zh, fl, strict):
                 _absorb(fl, a, b, zl, zh, [tr]); break
         else:
             flights.append(dict(p0=a.tolist(), p1=b.tolist(), z_lo=zl, z_hi=zh, trav=[tr]))
@@ -129,7 +149,7 @@ def merge_traversals(trav, walk_gap_s=3.0):
         for i in range(len(flights)):
             for j in range(i + 1, len(flights)):
                 g = flights[j]
-                if _same_flight(np.array(g["p0"]), np.array(g["p1"]), g["z_lo"], g["z_hi"], flights[i]):
+                if _same_flight(np.array(g["p0"]), np.array(g["p1"]), g["z_lo"], g["z_hi"], flights[i], strict):
                     _absorb(flights[i], np.array(g["p0"]), np.array(g["p1"]), g["z_lo"], g["z_hi"], g["trav"])
                     del flights[j]; changed = True; break
             if changed:
@@ -149,14 +169,20 @@ def merge_traversals(trav, walk_gap_s=3.0):
     return flights
 
 
-def chain_flights(flights):
-    """Staircases: flights whose top meets the next one's bottom (< 0.3 m in z, < 4 m in xy), lowest first."""
+def chain_flights(flights, strict=False):
+    """Staircases: flights whose top meets the next one's bottom (< 0.3 m in z, < 4 m in xy), lowest first.
+    strict (2026-11-24): consecutive flights of a staircase are stacked and share at most a level; two flights whose
+    height intervals overlap by more than 30 % of the smaller one (the _same_flight height test) lie side by side (two
+    faces of one hump, humps on one floor) and are never chained. Without it the faces of a hump under 0.3 m chained."""
     order = sorted(range(len(flights)), key=lambda i: flights[i]["z_lo"])
     chains = []
     for i in order:
         fl = flights[i]
         for ch in chains:
             g = flights[ch[-1]]
+            if strict and min(g["z_hi"], fl["z_hi"]) - max(g["z_lo"], fl["z_lo"]) > \
+                    0.3 * min(g["z_hi"] - g["z_lo"], fl["z_hi"] - fl["z_lo"]):
+                continue
             if abs(g["z_hi"] - fl["z_lo"]) < 0.3 and np.linalg.norm(np.array(g["p1"]) - np.array(fl["p0"])) < 4.0:
                 ch.append(i); break
         else:
@@ -497,6 +523,231 @@ def fit_flight(fl, P, c, levels=None):
     return f
 
 
+# ------------------------------------------------------------------------------------------------ ramp lanes
+LAST_PLANE = None     # plane statistics of the last fit_ramp call: dict(rms, rms_max, n, slope_deg, width, inlier, why)
+
+
+def _plane_lsq(X):
+    """Least-squares plane z = gx x + gy y + c through X (N,3); points beyond 3 robust sigma (MAD, at least 0.02 m) are
+    dropped and the plane refitted. Returns (coef, inlier mask, residuals of all points) or None (< 10 points)."""
+    A = np.c_[X[:, 0], X[:, 1], np.ones(len(X))]
+    m = np.ones(len(X), bool)
+    for _ in range(3):
+        if m.sum() < 10:
+            return None
+        co = np.linalg.lstsq(A[m], X[m, 2], rcond=None)[0]
+        r = X[:, 2] - A @ co
+        med = np.median(r[m]); mad = np.median(np.abs(r[m] - med))
+        m2 = np.abs(r - med) < max(3.0 * 1.4826 * mad, 0.02)
+        if (m2 == m).all():
+            return co, m, r
+        m = m2
+    if m.sum() < 10:
+        return None
+    co = np.linalg.lstsq(A[m], X[m, 2], rcond=None)[0]
+    return co, m, X[:, 2] - A @ co
+
+
+def fit_ramp(fl, P, c):
+    """A walked face as a planar RAMP lane (2026-11-24). Returns a flight dict (kind 'ramp') or None; LAST_PLANE holds the
+    measured plane statistics either way.
+
+    Model       the face is a plane z = g.(x, y) + c0.
+    Estimation  least squares on the 5 cm column-top points of the face: seeded under the walked line (body half-width),
+                refitted on the lane; points are selected by (x, y) only, never by height.
+    Decision    the RMS residual T about the plane is noise plus surface relief, T^2 = s_noise^2 + s_relief^2. A staircase
+                of rise r leaves its mean incline by a sawtooth of +-r/2: s_relief = r / sqrt(12). T < rise_min / sqrt(12)
+                (0.029 m) says the relief is below that of any registrable staircase: a ramp. The 0.15 m lidar voxel
+                blurs real stairs to ~0.8 of that figure, so the cut is checked on data, not a strict bound: the ramp faces
+                of the 2026-11-23 bag read 0.012-0.022 m, 14 stair faces (that bag + the 1F building) >= 0.036 m.
+    Geometry    slope = atan|g|, axis = g/|g| (the walked heading is off by degrees); foot / crest = where the plane meets
+                the lower / upper level (medians of the lane's surface points just beyond each crease: the trajectory put
+                a 0.55 m plateau 0.12 m low); lane = the contiguous lateral bins around the walked line whose mid-face
+                points lie on the plane (|h| <= 3 T) with nothing off it: a 0.25 m curb, a wall or a side drop ends it.
+    Schema      a flight with n = 2 and tread = run - 0.20, so every reader's end formula s0 + (n-1) tread + 0.20 gives the
+                crest exactly; lateral_margin = ramp_lateral_margin (the lane is measured surface between its edges, not a
+                histogram core that may reach a wall foot).
+    A face the lane-profile rule of fit_flight calls a plain ramp but this plane test does not stays unregistered (v0.3.2):
+    a forced plane there turned real stairs into 0.45 m 'ramp' lanes when that rule misfired (review 2026-11-24)."""
+    global LAST_PLANE
+    LAST_PLANE = st = {}
+
+    def no(why):
+        st["why"] = why
+        return None
+    p0, p1 = np.array(fl["p0"], float), np.array(fl["p1"], float)
+    ax_tr = p1 - p0; L = float(np.linalg.norm(ax_tr))
+    if L < 0.3:
+        return no("walked run %.2f m" % L)
+    ax_tr = ax_tr / L; lat_tr = np.array([-ax_tr[1], ax_tr[0]])
+    s_all = (P[:, :2] - p0) @ ax_tr; l_all = (P[:, :2] - p0) @ lat_tr
+    box = (s_all > -2.0) & (s_all < L + 2.0) & (np.abs(l_all) < 2.5) & (P[:, 2] > fl["z_lo"] - 0.5) & (P[:, 2] < fl["z_hi"] + 0.5)
+    SP = surface_points_5cm(P[box], c.clearance)
+    if len(SP) < 50:
+        return no("%d surface points around the face" % len(SP))
+    half, trim, step, n_min = 0.28, 0.10, 0.05, 100        # body half-width, crease trim, lateral bin, lane points [m, m, m, -]
+    z = SP[:, 2]
+    s = (SP[:, :2] - p0) @ ax_tr; l = (SP[:, :2] - p0) @ lat_tr
+    seed = (np.abs(l) < half) & (s > trim) & (s < L - trim)
+    if seed.sum() < 30:
+        return no("%d surface points under the walked line" % int(seed.sum()))
+    fit = _plane_lsq(SP[seed])
+    if fit is None:
+        return no("no plane under the walked line")
+    co, inl, r = fit
+    rms = float(np.sqrt(np.mean(r[inl] ** 2)))
+    st.update(rms=rms, n=int(seed.sum()))                            # the swath under the walked line, until the lane is found
+
+    def geom(co, lo, hi):
+        g = co[:2]; gn = float(np.linalg.norm(g))
+        if not 0.15 <= gn <= 1.0:
+            return "plane slope %.2f outside 0.15..1.0" % gn
+        if g @ ax_tr < math.cos(math.radians(25)) * gn:
+            return "plane gradient more than 25 deg off the walked line"
+        ax = g / gn; lat = np.array([-ax[1], ax[0]])
+        s = (SP[:, :2] - p0) @ ax; l = (SP[:, :2] - p0) @ lat
+        zp0 = float(co[0] * p0[0] + co[1] * p0[1] + co[2])           # plane height at p0: z_plane = zp0 + gn * s
+        core = (l >= lo) & (l <= hi)
+        z_bot, z_top = float(fl["z_lo"]), float(fl["z_hi"])
+        for _ in range(2):                                           # levels = the lane's surface just beyond each crease
+            s_a = (z_bot - zp0) / gn; s_b = (z_top - zp0) / gn
+            lo_m = core & (s > s_a - 0.6) & (s < s_a - 0.05) & (np.abs(z - z_bot) < 0.25)
+            hi_m = core & (s > s_b + 0.05) & (s < s_b + 0.6) & (np.abs(z - z_top) < 0.25)
+            if lo_m.sum() >= 5:
+                z_bot = float(np.median(z[lo_m]))
+            if hi_m.sum() >= 5:
+                z_top = float(np.median(z[hi_m]))
+        s_a = (z_bot - zp0) / gn; s_b = (z_top - zp0) / gn
+        return dict(gn=gn, ax=ax, lat=lat, s=s, l=l, h=z - (zp0 + gn * s), z_bot=z_bot, z_top=z_top, s_a=s_a, s_b=s_b,
+                    mid=(s > s_a + trim) & (s < s_b - trim))
+
+    def lane(G, rms):
+        tol = float(np.clip(3.0 * rms, 0.04, 0.08))
+        hb = np.arange(-2.5, 2.5 + 1e-9, step)
+        on = np.abs(G["h"]) <= tol
+        sup, _ = np.histogram(G["l"][G["mid"] & on], hb); oth, _ = np.histogram(G["l"][G["mid"] & ~on], hb)
+        if not (sup > 0).any():
+            return None
+        ok = (sup >= max(3.0, 0.35 * np.percentile(sup[sup > 0], 80))) & (oth <= 0.2 * (sup + oth))
+        empty = (sup + oth) == 0
+        lw = sorted((0.0, float((p1 - p0) @ G["lat"])))               # lateral span of the walked line in the plane axis
+        k = [j for j in range(len(ok)) if ok[j] and hb[j + 1] > lw[0] - half and hb[j] < lw[1] + half]
+        if not k:
+            return None
+        k0 = min(k, key=lambda j: abs(0.5 * (hb[j] + hb[j + 1]) - 0.5 * (lw[0] + lw[1])))
+
+        def grow(j, d):                                              # one empty bin (no data) is bridged, evidence is not
+            while True:
+                a = j + d
+                if 0 <= a < len(ok) and ok[a]:
+                    j = a
+                elif 0 <= a + d < len(ok) and 0 <= a < len(ok) and empty[a] and ok[a + d]:
+                    j = a + d
+                else:
+                    return j
+        return float(hb[grow(k0, -1)]), float(hb[grow(k0, 1) + 1])
+
+    lo, hi = -half, half
+    n = 0; frac = mad = float("nan")
+    for it in range(3):
+        G = geom(co, lo, hi)
+        if isinstance(G, str):
+            return no(G)
+        ln = lane(G, rms)
+        if ln is None:
+            return no("no planar surface under the walked line")
+        lo, hi = ln
+        sel = G["mid"] & (G["l"] >= lo) & (G["l"] <= hi)
+        fit = _plane_lsq(SP[sel]) if sel.sum() >= 30 else None
+        if fit is None:
+            return no("%d lane points" % int(sel.sum()))
+        co2, inl, r = fit
+        rms = float(np.sqrt(np.mean(r[inl] ** 2))); mad = float(np.median(np.abs(r[inl])))
+        n = int(sel.sum()); frac = float(inl.mean())
+        turn = math.degrees(math.acos(float(np.clip((co2[:2] @ co[:2]) / (np.linalg.norm(co2[:2]) * np.linalg.norm(co[:2]) + 1e-12), -1.0, 1.0))))
+        co = co2
+        if it > 0 and turn < 1.0:
+            break
+    G = geom(co, lo, hi)
+    if isinstance(G, str):
+        return no(G)
+    W = hi - lo; H = G["z_top"] - G["z_bot"]; run = G["s_b"] - G["s_a"]
+    lw = sorted((0.0, float((p1 - p0) @ G["lat"])))
+    if lw[0] < lo - step or lw[1] > hi + step:      # the robot walked this face: its lane must hold the walked line, else
+        return no("lane %.2f..%.2f m beside the walked line %.2f..%.2f m" % (lo, hi, lw[0], lw[1]))   # (a ramp beside stairs)
+    slope_deg = math.degrees(math.atan(G["gn"]))
+    rms_max = float(c.get("ramp_rms_max") or c.rise_min / math.sqrt(12.0))
+    st.update(rms=rms, rms_max=rms_max, n=n, slope_deg=slope_deg, width=W, inlier=frac)
+    if n < n_min:
+        return no("%d lane points (< %d)" % (n, n_min))
+    if frac < 0.85:
+        return no("%.0f %% of the lane points on the plane" % (100.0 * frac))
+    if rms >= rms_max:
+        return no("plane rms %.3f m >= %.3f m: not a plain ramp" % (rms, rms_max))
+    if W < 0.3 or H < 0.2 or run < 0.25:
+        return no("lane %.2f m wide, %.2f m high, run %.2f m" % (W, H, run))
+    show = (G["l"] >= lo) & (G["l"] <= hi) & (G["s"] > G["s_a"] - 0.6) & (G["s"] < G["s_b"] + 0.6)
+    return dict(kind="ramp", n=2, rise=H / 2.0, tread=run - 0.20, s0=float(G["s_a"]), z_bot=G["z_bot"], z_top=G["z_top"], H=H, run=run,
+                resid_mad=mad, n_pts=n, slope_deg=slope_deg, n_basis="plane", cost_by_n={}, l_lo=lo, l_hi=hi, width=W,
+                p0=p0.tolist(), axis=G["ax"].tolist(), lat=G["lat"].tolist(), L=L, source="points",
+                conf="high", plane=[float(co[0]), float(co[1]), float(co[2])], plane_rms=rms,
+                lateral_margin=float(c.get("ramp_lateral_margin", 0.10)), _rsec=(G["s"][show], z[show]))
+
+
+def floor_plane_rms(P, foot, zf, slope_t, foot_off, c, n_patch=12):
+    """Plane-fit RMS of the surface points on the flat floor the robot walked (median over 1 m patches): the noise level
+    the ramp statistic T is read against. Logged and stored with every ramp; not part of the decision."""
+    flat = np.flatnonzero(np.abs(slope_t) < 0.05)
+    out = []
+    if len(flat) < 5:
+        return float("nan")
+    for j in flat[np.linspace(0, len(flat) - 1, min(3 * n_patch, len(flat))).astype(int)]:
+        b = (np.abs(P[:, 0] - foot[j, 0]) < 0.5) & (np.abs(P[:, 1] - foot[j, 1]) < 0.5) & (np.abs(P[:, 2] - zf[j]) < 0.4)
+        if b.sum() < 200:
+            continue
+        SP = surface_points_5cm(P[b], c.clearance); SP = SP[np.abs(SP[:, 2] - zf[j] - foot_off) < 0.12]
+        fit = _plane_lsq(SP) if len(SP) >= 100 else None
+        if fit is None:
+            continue
+        out.append(float(np.sqrt(np.mean(fit[2][fit[1]] ** 2))))
+        if len(out) >= n_patch:
+            break
+    return float(np.median(out)) if out else float("nan")
+
+
+def hump_tops(fits, max_landing=2.5, log=print):
+    """Hump tops (2026-11-24): the robot walked UP face i and, as its very next slope, DOWN the opposite face j (uphill axes
+    anti-parallel within 25 deg, tops within 0.3 m in height, crests 0.20 .. max_landing m apart along the axis, lanes
+    overlapping >= 0.5 m). The level stretch between the two crests then belongs to the segment like a landing between
+    two flights: fits[i]['top_to'] = j + 1 (1-based), drawn by stairs_raster.rasterise as part of the core. Without it the
+    2D map's occupied line across a hump top stayed a wall and the stairs top needed a 6.7 m detour. Returns the count."""
+    def end(f):
+        return f["s0"] + (f["n"] - 1) * f["tread"] + 0.20
+    walks = sorted(((tr["t0"], tr["up"], k) for k, f in enumerate(fits) for tr in f.get("traversals", [])), key=lambda w: w[0])
+    n = 0
+    for a, b in zip(walks, walks[1:]):
+        i, j = a[2], b[2]
+        if i == j or not a[1] or b[1]:
+            continue
+        fi, fj = fits[i], fits[j]
+        if fi.get("top_to") == j + 1 or fj.get("top_to") == i + 1:
+            continue
+        pi, ai, li = np.array(fi["p0"]), np.array(fi["axis"]), np.array(fi["lat"])
+        pj, aj, lj = np.array(fj["p0"]), np.array(fj["axis"]), np.array(fj["lat"])
+        if ai @ aj > -math.cos(math.radians(25)) or abs(fi["z_top"] - fj["z_top"]) >= 0.3:
+            continue
+        ti = pi + ai * end(fi); tj = pj + aj * end(fj)
+        gap = float((tj - ti) @ ai)
+        if not 0.20 < gap <= max_landing:
+            continue
+        e = [float((tj + lj * fj[k] - pi) @ li) for k in ("l_lo", "l_hi")]
+        if min(fi["l_hi"], max(e)) - max(fi["l_lo"], min(e)) < 0.5:
+            continue
+        fi["top_to"] = j + 1; n += 1
+        log("top: flight %d (walked up) -> flight %d (walked down), %.2f m between the crests" % (i + 1, j + 1, gap))
+    return n
+
+
 # ------------------------------------------------------------------------------------------------ cleaning
 def clean_points(xyz, frames, t_first, t_last, t, lidar_xyz, c=None, log=print, dyn_span=2.0, dyn_frames=8, carve_r=0.45,
                  near_r=1.5, near_frames=6, self_travel=0.8, slope_h=0.30):
@@ -529,9 +780,10 @@ def clean_points(xyz, frames, t_first, t_last, t, lidar_xyz, c=None, log=print, 
 def fit_run(t, lidar_xyz, pts, c=None, log=print):
     """t (s), lidar positions (N,3, map frame), accumulated points (M,3, map frame) -> (flights, staircases, info)."""
     c = c or cfg()
+    ramps = bool(c.get("ramps", False))      # ramp lanes, faces split by position/direction, hump tops, narrow-stairs strip
     foot = lidar_xyz.copy(); foot[:, 2] -= c.sensor_height
     trav, zf, slope_t = find_flights(t, foot, c.min_slope, c.min_run)
-    flights = merge_traversals(trav)
+    flights = merge_traversals(trav, strict=ramps)
     log("stair traversals %d -> flights %d" % (len(trav), len(flights)))
     if not flights:
         return [], [], dict(traversals=0)
@@ -551,32 +803,50 @@ def fit_run(t, lidar_xyz, pts, c=None, log=print):
     log("surface above the trajectory foot on flat stretches: %+.3f m" % foot_off)
 
     def level_at(spans):
+        # ramps: a flat sample counts for a flight's upper level only above the flight's walked mid-height, for its lower
+        # level only below it -- the 4 s window after a hump face otherwise reaches the floor beyond the top and outvotes it
         zs_ = []
-        for ta_, tb_ in spans:
+        for ta_, tb_, lo_, hi_ in spans:
             m = (t >= ta_) & (t <= tb_) & flat
+            if ramps:
+                m &= (zf > lo_) & (zf < hi_)
             zs_ += list(zf[m])
         return float(np.median(zs_)) + foot_off if len(zs_) >= 3 else None
 
     fits, staircases = [], []
-    n_ramp = n_skipped = 0
-    for ch in chain_flights(flights):
+    n_ramp = n_skipped = n_lane = 0
+    floor_rms = None
+    pub = config.load("stairs_prior_publisher")           # the live raster's margins (same file): lateral_margin, max_landing
+    for ch in chain_flights(flights, strict=ramps):
         lv = []
         for k in range(len(ch) + 1):
             spans = []
             if k > 0:
-                spans += [(tr["t1"], tr["t1"] + 4.0) if tr["up"] else (tr["t0"] - 4.0, tr["t0"]) for tr in flights[ch[k - 1]]["trav"]]
+                g_ = flights[ch[k - 1]]; mid_ = 0.5 * (g_["z_lo"] + g_["z_hi"])
+                spans += [((tr["t1"], tr["t1"] + 4.0) if tr["up"] else (tr["t0"] - 4.0, tr["t0"])) + (mid_, np.inf) for tr in g_["trav"]]
             if k < len(ch):
-                spans += [(tr["t0"] - 4.0, tr["t0"]) if tr["up"] else (tr["t1"], tr["t1"] + 4.0) for tr in flights[ch[k]]["trav"]]
+                g_ = flights[ch[k]]; mid_ = 0.5 * (g_["z_lo"] + g_["z_hi"])
+                spans += [((tr["t0"] - 4.0, tr["t0"]) if tr["up"] else (tr["t1"], tr["t1"] + 4.0)) + (-np.inf, mid_) for tr in g_["trav"]]
             z_ = level_at(spans)
             if z_ is None:
                 z_ = flights[ch[k - 1]]["z_hi"] if k > 0 else flights[ch[k]]["z_lo"]
             lv.append(z_)
         idx = []
         for k, i in enumerate(ch):
-            f = fit_flight(flights[i], pts, c, levels=(lv[k], lv[k + 1]))
+            f = pl = None
+            if ramps:       # plane test first: a planar face is a ramp lane, anything else takes the stairs path below untouched
+                try:
+                    f = fit_ramp(flights[i], pts, c); pl = LAST_PLANE
+                except Exception as e:  # noqa: BLE001 - an error in the ramp code must not cost the map its stairs
+                    log("flight z %.2f -> %.2f: ramp fit error (%r), stairs path" % (lv[k], lv[k + 1], e)); f = None
+            if f is None:
+                if pl:
+                    log("flight z %.2f -> %.2f: not a ramp lane (%s%s)" % (lv[k], lv[k + 1], pl.get("why", "?"),
+                        "" if "rms" not in pl or "rms" in pl.get("why", "") else "; plane rms %.3f m" % pl["rms"]))
+                f = fit_flight(flights[i], pts, c, levels=(lv[k], lv[k + 1]))
             if f == "ramp":
                 log("flight z %.2f -> %.2f: %s -> not registered" % (lv[k], lv[k + 1], LAST_FAIL)); n_ramp += 1; continue
-            if f is None:
+            elif f is None:
                 log("flight z %.2f -> %.2f: point fit failed (%s; lane line residual %s)" % (lv[k], lv[k + 1], LAST_FAIL,
                     "%.3f m / %d bins" % (LAST_RAMP["mad"], LAST_RAMP["bins"]) if LAST_RAMP else "n/a"))
                 f = trajectory_flight(flights[i], lv[k], lv[k + 1], c, log)
@@ -584,11 +854,39 @@ def fit_run(t, lidar_xyz, pts, c=None, log=print):
                     log("flight z %.2f -> %.2f: too few points and no usable traversal, skipped" % (lv[k], lv[k + 1])); n_skipped += 1; continue
             f["traversals"] = [dict(t0=tr["t0"], t1=tr["t1"], up=tr["up"]) for tr in flights[i]["trav"]]
             fits.append(f); idx.append(len(fits) - 1)
+            if f.get("kind") == "ramp":
+                if floor_rms is None:
+                    try:
+                        floor_rms = floor_plane_rms(pts, foot, zf, slope_t, foot_off, c)
+                    except Exception:  # noqa: BLE001 - a diagnostic only
+                        floor_rms = float("nan")
+                f["floor_rms"] = floor_rms; n_lane += 1
+                log("flight %d: ramp %.1f deg, run %.2f m, width %.2f m, z %.2f -> %.2f, plane rms %.3f m over %d points (ramp below %.3f m; flat floor %.3f m)" % (
+                    len(fits), f["slope_deg"], f["run"], f["width"], f["z_bot"], f["z_top"], f["plane_rms"], f["n_pts"],
+                    pl.get("rms_max", float("nan")), floor_rms))
+                continue
             log("flight %d: %d steps rise %.3f tread %.3f (%.1f deg) width %.2f m, z %.2f -> %.2f, residual %.3f m (n by %s), ramp line %.3f / lane line %.3f m" % (
                 len(fits), f["n"], f["rise"], f["tread"], f["slope_deg"], f["width"], f["z_bot"], f["z_top"], f["resid_mad"], f["n_basis"], f.get("ramp_mad", float("nan")), f.get("line_mad", float("nan"))))
+            if ramps:
+                if pl and "rms" in pl:
+                    f["plane_rms"] = pl["rms"]                       # why this face is stairs, not a ramp (see fit_ramp)
+                # narrow stairs: the live strip (width - 2 margins) must hold the robot, strip_min = inscribed diameter
+                # 0.62 m + 2 x 0.10 m; lanes >= strip_min + 2 x the publisher's margin (1.32 m) keep that margin, no key
+                m = max(float(c.get("ramp_lateral_margin", 0.10)), 0.5 * (f["width"] - float(c.get("strip_min", 0.82))))
+                if m < float(pub.get("lateral_margin", 0.25)) - 1e-9:
+                    f["lateral_margin"] = round(m, 3)
+                    log("flight %d: %.2f m wide, live lateral margin %.3f m" % (len(fits), f["width"], m))
         if idx:
             staircases.append(dict(name="s%d" % (len(staircases) + 1), flights=[i + 1 for i in idx], levels=[round(v, 3) for v in lv]))
-    return fits, staircases, dict(traversals=len(trav), flights_walked=len(flights), foot_off=foot_off, not_registered_ramp=n_ramp, not_registered_no_data=n_skipped)
+    info = dict(traversals=len(trav), flights_walked=len(flights), foot_off=foot_off, not_registered_ramp=n_ramp, not_registered_no_data=n_skipped)
+    if ramps:
+        n_top = 0
+        try:
+            n_top = hump_tops(fits, float(pub.get("max_landing", 2.5)), log)
+        except Exception as e:  # noqa: BLE001 - the faces stay registered without their top
+            log("hump tops skipped (%r)" % e)
+        info.update(ramps=int(n_lane), tops=int(n_top))
+    return fits, staircases, info
 
 
 def trajectory_flight(fl, z_bot, z_top, c, log=print):
@@ -620,7 +918,10 @@ def write_yaml(path, fits, staircases, meta):
     """map_stairs.yaml (plain YAML, flights in the map frame)."""
     import yaml
     keys = ("p0", "axis", "lat", "s0", "tread", "n", "rise", "z_bot", "z_top", "l_lo", "l_hi", "width", "H", "slope_deg", "resid_mad",
-            "n_basis", "n_pts", "traversals", "source", "conf", "ramp_mad", "line_mad")
+            "n_basis", "n_pts", "traversals", "source", "conf", "ramp_mad", "line_mad",
+            # ramp lanes (2026-11-24): kind 'ramp' + its plane, plane_rms (every face measured), the per-flight live margin,
+            # top_to (1-based flight whose crest faces this one across a hump top)
+            "kind", "run", "plane", "plane_rms", "floor_rms", "lateral_margin", "top_to")
 
     def clean(v):
         if isinstance(v, (np.floating, float)):
@@ -667,8 +968,15 @@ def figure(path, fits, staircases, t, lidar_xyz, pts, c=None):
             a2.plot(S, Z, ".", ms=1.5, color="0.6"); a2.plot(cc, med, "-", color="b", lw=1, label="binned profile")
             ss = np.linspace(S.min(), S.max(), 400)
             a2.plot(ss, blurred_profile(ss, f["s0"], f["tread"], f["n"], f["z_bot"], f["rise"], 0.0), "r-", lw=1.2, label="fitted steps")
-        a2.set_title("flight %d: %d x %.3f m rise, %.3f m tread, width %.2f m, resid %.3f%s" % (
-            k + 1, f["n"], f["rise"], f["tread"], f["width"], f["resid_mad"], " (trajectory only)" if f.get("source") == "trajectory" else ""), fontsize=8)
+        elif "_rsec" in f:
+            S, Z = f["_rsec"]
+            a2.plot(S, Z, ".", ms=1.5, color="0.6", label="lane surface points")
+            a2.plot([f["s0"] - 0.6, f["s0"], f["s0"] + f["run"], f["s0"] + f["run"] + 0.6], [f["z_bot"], f["z_bot"], f["z_top"], f["z_top"]], "r-", lw=1.2, label="fitted plane + levels")
+        if f.get("kind") == "ramp":
+            a2.set_title("flight %d: RAMP %.1f deg, run %.2f m, width %.2f m, plane rms %.3f m" % (k + 1, f["slope_deg"], f["run"], f["width"], f["plane_rms"]), fontsize=8)
+        else:
+            a2.set_title("flight %d: %d x %.3f m rise, %.3f m tread, width %.2f m, resid %.3f%s" % (
+                k + 1, f["n"], f["rise"], f["tread"], f["width"], f["resid_mad"], " (trajectory only)" if f.get("source") == "trajectory" else ""), fontsize=8)
         a2.set_xlabel("s along flight [m]", fontsize=7); a2.set_ylabel("z [m]", fontsize=7); a2.tick_params(labelsize=7)
         a2.legend(fontsize=6); a2.grid(alpha=0.3)
     fig.tight_layout(); fig.savefig(path, dpi=70); plt.close(fig)
