@@ -36,6 +36,7 @@ install(PROGRAMS
   scripts/stairs_prior_recorder.py
   scripts/stairs_prior_publisher.py
   scripts/stairs_fit.py
+  scripts/terrain_speed_limit.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

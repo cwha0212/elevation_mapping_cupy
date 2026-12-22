@@ -43,6 +43,29 @@ def generate_launch_description():
                                           "(prior_record:=true registers the walked stairs)."),
         DeclareLaunchArgument("terrain_speckle_min", default_value="1",
                               description="terrain_grid_node: lethal clusters smaller than this many cells become cost 70 (1 = off)."),
+        DeclareLaunchArgument("body_wall", default_value="false",
+                              description="true = a wall that goes on outside the body margin is not forced free with it "
+                                          "(default false until checked on the robot)."),
+        DeclareLaunchArgument("stairs_obstacle", default_value="log",
+                              description="obstacles standing on registered stairs / ramps (default log until checked on the robot): "
+                                          "true = lethal in the terrain grids, log = /terrain/flight_obstacles only, false = off."),
+        # Drop guard (2026-12-10, docs/design.md), passed through to haechi.launch.py: NAVI runs this file.
+        DeclareLaunchArgument("drop_guard", default_value="log",
+                              description="drop edges >= 0.30 m (default log until checked on the robot): true = lethal in the terrain grids, log = diagnostics only "
+                                          "(/terrain/drop_grid, /terrain/drop_memory), false = off."),
+        # Crossing levels (docs/design.md 17), passed through to haechi.launch.py with its defaults.
+        DeclareLaunchArgument("speed_limit", default_value="log",
+                              description="speed limit near registered flights and live drops (default log until checked on the robot): "
+                                          "true = /speed_limit, log = /terrain/speed_limit_state only, false = no node."),
+        DeclareLaunchArgument("flight_skirt", default_value="0.0",
+                              description="> 0 (m): the global grid charges a strip this wide beside every registered flight."),
+        DeclareLaunchArgument("flight_skirt_cost", default_value="89",
+                              description="cost of the flight_skirt strips (1-98)."),
+        DeclareLaunchArgument("flight_skirt_foot", default_value="1.2",
+                              description="how far the flight_skirt strips run on past the foot line (m)."),
+        DeclareLaunchArgument("terrain_lethal_forget_s", default_value="30.0",
+                              description="global grid: a cell judged lethal and not judged lethal again for this long falls back "
+                                          "to prior > /map (marks left by people). 0 = keep forever (the behaviour before 2026-12)."),
         DeclareLaunchArgument("lite", default_value="false",
                               description="8 m map and SAM-TP at 2 Hz for a loaded board."),
         DeclareLaunchArgument("use_semantics", default_value="true"),
@@ -66,6 +89,9 @@ def generate_launch_description():
                               description="MAPPING: terrain_prior_recorder -> prior_out_dir/map_terrain_prior.* (+ map_terrain.* "
                                           "once map.yaml is there). Use ~/map_folder/<map>/<submap> as prior_out_dir."),
         DeclareLaunchArgument("prior_out_dir", default_value=os.path.expanduser("~/terrain_prior")),
+        DeclareLaunchArgument("ceiling_clear", default_value="0.0",
+                              description="LOCALIZATION: drop points more than this [m] above the recorded ground "
+                                          "(overhead structure seen from a higher level, design 17.36). 0 = off."),
         DeclareLaunchArgument("terrain_prior", default_value="",
                               description="LOCALIZATION: map_terrain_prior.yaml of the loaded map for terrain_global_node "
                                           "(live terrain > prior > /map) and, with load_nav2_map, Nav2's /map becomes the "
@@ -80,7 +106,15 @@ def generate_launch_description():
                 "use_sim_time": LaunchConfiguration("use_sim_time"),
                 "stairs": LaunchConfiguration("stairs"),
                 "stairs_map": LaunchConfiguration("stairs_map"),
+                "stairs_obstacle": LaunchConfiguration("stairs_obstacle"),
+                "body_wall": LaunchConfiguration("body_wall"),
                 "terrain_speckle_min": LaunchConfiguration("terrain_speckle_min"),
+                "drop_guard": LaunchConfiguration("drop_guard"),
+                "speed_limit": LaunchConfiguration("speed_limit"),
+                "flight_skirt": LaunchConfiguration("flight_skirt"),
+                "flight_skirt_cost": LaunchConfiguration("flight_skirt_cost"),
+                "flight_skirt_foot": LaunchConfiguration("flight_skirt_foot"),
+                "terrain_lethal_forget_s": LaunchConfiguration("terrain_lethal_forget_s"),
                 "use_semantics": LaunchConfiguration("use_semantics"),
                 "body_filter": LaunchConfiguration("body_filter"),
                 "leg_ring": LaunchConfiguration("leg_ring"),
@@ -95,6 +129,7 @@ def generate_launch_description():
                 "prior_record": LaunchConfiguration("prior_record"),
                 "prior_out_dir": LaunchConfiguration("prior_out_dir"),
                 "terrain_prior": LaunchConfiguration("terrain_prior"),
+                "ceiling_clear": LaunchConfiguration("ceiling_clear"),
                 "load_nav2_map": LaunchConfiguration("load_nav2_map"),
                 "judge_radius": LaunchConfiguration("judge_radius"),
                 "samtp_max_rate": PythonExpression(["'2.0' if ", lite_on, " else '4.0'"]),
