@@ -48,7 +48,7 @@ class TerrainMapLoader(Node):
         self.yml = os.path.abspath(yml)
         self.sig = self._signature(self.yml)        # (width, height, origin x, y, res) of our map, to recognise it on /map
         self.retry = float(g("retry_s")); self.cooldown = float(g("reload_cooldown_s"))
-        self.loaded_at = 0.0; self.loads = 0; self.pending = None; self.reload_due = None
+        self.loaded_at = 0.0; self.loads = 0; self.pending = None; self.reload_due = None; self.last_seen = None
         from nav2_msgs.srv import LoadMap
         self.LoadMap = LoadMap
         self.cli = self.create_client(LoadMap, str(g("load_map_service")))
@@ -79,27 +79,35 @@ class TerrainMapLoader(Node):
         w, h = Image.open(os.path.join(os.path.dirname(yml), y["image"])).size
         return (int(w), int(h), round(float(y["origin"][0]), 3), round(float(y["origin"][1]), 3), round(float(y["resolution"]), 4))
 
-    def _is_ours(self, m):
+    def _is_ours(self, seen):
         """Same geometry as our file and the same number of unknown cells as the map we loaded."""
-        if not hasattr(self, "unknown_n"):
-            return False
-        i = m.info
-        geom = (int(i.width), int(i.height), round(i.origin.position.x, 3), round(i.origin.position.y, 3), round(i.resolution, 4))
-        return geom == self.sig and int(np.count_nonzero(np.array(m.data, np.int8) == -1)) == self.unknown_n
+        return hasattr(self, "unknown_n") and seen == (self.sig, self.unknown_n)
 
     # ---- flow ----
     def on_map(self, m):
-        if not hasattr(self, "unknown_n"):
-            return                                   # nothing loaded by us yet; the timer handles the first load
-        if self._is_ours(m):
+        i = m.info
+        geom = (int(i.width), int(i.height), round(i.origin.position.x, 3), round(i.origin.position.y, 3), round(i.resolution, 4))
+        # Always remembered: /map is latched, so this message is the only notice of a replacement. One that lands
+        # between map_server's answer to our load and the timer tick that reads that answer (the orchestrator's
+        # map.yaml load in the same second, 1F site 2026-12-17) is judged in _done.
+        self.last_seen = (geom, int(np.count_nonzero(np.array(m.data, np.int8) == -1)))
+        if hasattr(self, "unknown_n"):               # else nothing loaded by us yet; the timer handles the first load
+            self._judge()
+
+    def _judge(self):
+        """Is the newest /map ours? If not, reload once the cooldown since our last load has passed."""
+        if self.last_seen is None:
+            return
+        if self._is_ours(self.last_seen):
+            if self.reload_due is not None:
+                self.get_logger().info("/map is %s again: reload cancelled" % os.path.basename(self.yml))
             self.reload_due = None
             return
         if self.reload_due is None:
-            # never drop the event: /map is latched, so this is the only notice we get. Reload once the cooldown
-            # since our last load has passed (the orchestrator's map.yaml load typically lands right after ours).
+            # the orchestrator's map.yaml load typically lands right after ours
             self.reload_due = max(time.time(), self.loaded_at + self.cooldown)
             self.get_logger().info("/map replaced (%dx%d, another map): reloading %s in %.1fs" % (
-                m.info.width, m.info.height, os.path.basename(self.yml), self.reload_due - time.time()))
+                self.last_seen[0][0], self.last_seen[0][1], os.path.basename(self.yml), self.reload_due - time.time()))
 
     def tick(self):
         if self.pending is not None:
@@ -131,6 +139,7 @@ class TerrainMapLoader(Node):
         self.unknown_n = int(np.count_nonzero(np.array(res.map.data, np.int8) == -1))
         self.get_logger().info("Nav2 /map <- %s (%dx%d @ %.3f m, unknown %d; load #%d)" % (
             self.yml, res.map.info.width, res.map.info.height, res.map.info.resolution, self.unknown_n, self.loads))
+        self._judge()                                # a /map that arrived before this answer was read
 
 
 def main():

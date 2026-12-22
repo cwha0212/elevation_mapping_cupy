@@ -7,6 +7,14 @@ elevation and two counters: how often the cell was observed (n_obs) and how ofte
 drivability < bad_below). On save it writes
   <out_dir>/terrain_prior.npz          x0, y0, res, elevation, drivability, n_obs, n_bad  (same keys as elevation_stitch.py)
   <out_dir>/map_terrain_prior.pgm/yaml mode scale, 0..100 = cost; 205 = unknown   -> terrain_global_node prior_file
+  <out_dir>/terrain_height.npz         x0, y0, res, lo, hi (float16, NaN = not measured): per cell the lowest and the highest
+                                       height of the last view. Stays with the map (NAVI deletes terrain_prior.npz); the
+                                       map_terrain merge reads it to tell a low step from a wall (docs/design.md 17.26).
+                                       Needs the 'elevation' layer on the topic (haechi.launch.py adds it with prior_record).
+                                       hi_min, n_low, n_seen (2026-12-17, design.md 17.35): the lowest top each cell
+                                       stayed at (5 views in a row), for how many views, out of how many with a height
+                                       (haechi_terrain.terrain_map.track_lowest_top). The last view of a cell is whoever
+                                       walked behind the robot; the merge judges such a cell by hi_min.
 The pgm uses the temporal-vote rule of terrain_map_bake.py (council 2026-10-21): a cell needs min_obs observations;
 bad in >= vote_frac of its views -> graded cost (free_above 0.6 -> 0, lethal_below 0.2 -> max) capped at cap (89, never a
 wall); bad in fewer views -> cost scaled by the vote share, at most minority_cap (60); drivable -> 0. Everything else is
@@ -34,6 +42,8 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from std_srvs.srv import Trigger
 
+from haechi_terrain.terrain_map import track_lowest_top
+
 
 class PriorRecorder(Node):
     def __init__(self):
@@ -60,6 +70,9 @@ class PriorRecorder(Node):
         self.judge_radius = float(g("judge_radius"))
         self.x0 = self.y0 = None; self.W = self.H = 0
         self.drv = self.elev = self.n_obs = self.n_bad = None
+        self.lo = self.hi = None                         # lowest / highest height per cell in its last view
+        self.hi_min = self.n_low = self.n_seen = None    # the lowest top the cell stayed at, for how many views, of how many
+        self.run = self.n_run = None                     # working state of track_lowest_top (not saved)
         self.n = 0; self.t0 = time.time(); self.saved = False
         qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(GridMap, str(g("topic")), self.cb, qos)
@@ -73,6 +86,10 @@ class PriorRecorder(Node):
             self.x0 = np.floor((xmin - self.grow / 2) / self.res) * self.res; self.y0 = np.floor((ymin - self.grow / 2) / self.res) * self.res
             self.W = int((xmax + self.grow / 2 - self.x0) / self.res) + 1; self.H = int((ymax + self.grow / 2 - self.y0) / self.res) + 1
             self.drv = np.full((self.H, self.W), np.nan, np.float32); self.elev = np.full((self.H, self.W), np.nan, np.float32)
+            self.lo = np.full((self.H, self.W), np.nan, np.float32); self.hi = np.full((self.H, self.W), np.nan, np.float32)
+            self.hi_min = np.full((self.H, self.W), np.nan, np.float32); self.n_low = np.zeros((self.H, self.W), np.uint16)
+            self.n_seen = np.zeros((self.H, self.W), np.uint16)
+            self.run = np.full((self.H, self.W), np.nan, np.float32); self.n_run = np.zeros((self.H, self.W), np.uint16)
             self.n_obs = np.zeros((self.H, self.W), np.uint16); self.n_bad = np.zeros((self.H, self.W), np.uint16)
             return
         px0 = int(np.ceil(max(0.0, self.x0 - xmin + self.grow) / self.res)) if xmin < self.x0 else 0
@@ -82,6 +99,10 @@ class PriorRecorder(Node):
         if px0 or py0 or px1 or py1:
             pad = ((py0, py1), (px0, px1))
             self.drv = np.pad(self.drv, pad, constant_values=np.nan); self.elev = np.pad(self.elev, pad, constant_values=np.nan)
+            self.lo = np.pad(self.lo, pad, constant_values=np.nan); self.hi = np.pad(self.hi, pad, constant_values=np.nan)
+            self.hi_min = np.pad(self.hi_min, pad, constant_values=np.nan); self.n_low = np.pad(self.n_low, pad)
+            self.n_seen = np.pad(self.n_seen, pad)
+            self.run = np.pad(self.run, pad, constant_values=np.nan); self.n_run = np.pad(self.n_run, pad)
             self.n_obs = np.pad(self.n_obs, pad); self.n_bad = np.pad(self.n_bad, pad)
             self.x0 -= px0 * self.res; self.y0 -= py0 * self.res; self.H, self.W = self.drv.shape
             self.get_logger().info("grid grown to %dx%d (%.0f x %.0f m)" % (self.W, self.H, self.W * self.res, self.H * self.res))
@@ -104,6 +125,18 @@ class PriorRecorder(Node):
         self.drv[gi[valid], gj[valid]] = drv[valid]
         if elev is not None:
             ev = valid & np.isfinite(elev); self.elev[gi[ev], gj[ev]] = elev[ev]
+            if ev.any():
+                # the topic is finer than this grid (0.05 m against 0.1 m): keep the lowest and the highest of the
+                # cells that fall into one, from this view only (a newer view replaces an older one)
+                i_, j_, e_ = gi[ev], gj[ev], elev[ev]; i0, j0 = int(i_.min()), int(j_.min())
+                lo = np.full((int(i_.max()) - i0 + 1, int(j_.max()) - j0 + 1), np.inf, np.float32); hi = -lo
+                np.minimum.at(lo, (i_ - i0, j_ - j0), e_); np.maximum.at(hi, (i_ - i0, j_ - j0), e_)
+                k = np.isfinite(lo)
+                self.lo[i0:i0 + lo.shape[0], j0:j0 + lo.shape[1]][k] = lo[k]
+                self.hi[i0:i0 + lo.shape[0], j0:j0 + lo.shape[1]][k] = hi[k]
+                # ... and what the cell looked like when it was emptiest (views, not basic slices: both are written in place)
+                w_ = (slice(i0, i0 + lo.shape[0]), slice(j0, j0 + lo.shape[1]))
+                track_lowest_top(self.hi_min[w_], self.n_low[w_], self.n_seen[w_], self.run[w_], self.n_run[w_], hi, k)
         self.n_obs[gi[valid], gj[valid]] += 1
         bad = valid & (drv < self.bad_below); self.n_bad[gi[bad], gj[bad]] += 1
         self.n += 1
@@ -128,6 +161,13 @@ class PriorRecorder(Node):
         os.makedirs(self.out_dir, exist_ok=True)
         np.savez_compressed(os.path.join(self.out_dir, "terrain_prior.npz"), x0=self.x0, y0=self.y0, res=self.res,
                             elevation=self.elev, drivability=self.drv, n_obs=self.n_obs, n_bad=self.n_bad)
+        n_h = int(np.isfinite(self.lo).sum())
+        if n_h:
+            np.savez_compressed(os.path.join(self.out_dir, "terrain_height.npz"), x0=self.x0, y0=self.y0, res=self.res,
+                                lo=self.lo.astype(np.float16), hi=self.hi.astype(np.float16),
+                                hi_min=self.hi_min.astype(np.float16), n_low=self.n_low, n_seen=self.n_seen)
+        else:
+            self.get_logger().warn("no height recorded (the terrain topic has no 'elevation' layer): terrain_height.npz not written")
         cost = self.bake()
         img = np.full(cost.shape, 205, np.uint8); k = cost >= 0
         img[k] = np.round(254 * (1 - cost[k] / 100.0)).astype(np.uint8)
@@ -136,8 +176,8 @@ class PriorRecorder(Node):
         with open(os.path.join(self.out_dir, "map_terrain_prior.yaml"), "w") as f:
             # thresholds as in terrain_map_merge.py: map_server (mode scale) then returns the cost (0.65 would make cost >= 65 a wall)
             f.write("image: map_terrain_prior.pgm\nmode: scale\nresolution: %.3f\norigin:\n- %.4f\n- %.4f\n- 0.0\nnegate: 0\noccupied_thresh: 0.995\nfree_thresh: 0.005\n" % (self.res, self.x0, self.y0))
-        msg = "prior saved to %s: %dx%d @ %.2f m, %d maps, %d cells judged, %d with cost (%d at cap)" % (
-            self.out_dir, self.W, self.H, self.res, self.n, int(k.sum()), int((cost > 0).sum()), int((cost >= self.cap).sum()))
+        msg = "prior saved to %s: %dx%d @ %.2f m, %d maps, %d cells judged, %d with cost (%d at cap), %d with height" % (
+            self.out_dir, self.W, self.H, self.res, self.n, int(k.sum()), int((cost > 0).sum()), int((cost >= self.cap).sum()), n_h)
         self.get_logger().info(msg); self.saved = True
         msg += self._merge_map()
         return True, msg

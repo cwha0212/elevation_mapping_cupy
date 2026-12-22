@@ -45,7 +45,7 @@ def main():
     # NAVI's orchestrator reads the count from the "registered N flights" prefix of this line: keep it
     log("registered %d flights in %d staircases (walked %d; not registered: %d ramp, %d too little data) -> %s (%.1f s)%s" % (
         len(fits), len(scs), info.get("flights_walked", 0), info.get("not_registered_ramp", 0), info.get("not_registered_no_data", 0), a.out, time.time() - t0,
-        " [%d of them ramp lanes, %d hump tops]" % (info["ramps"], info.get("tops", 0)) if "ramps" in info else ""))
+        " [%d of them ramp lanes (%d gentle), %d hump tops]" % (info["ramps"], info.get("gentle", 0), info.get("tops", 0)) if "ramps" in info else ""))
     # the mapping bake (terrain_prior_recorder -> map_terrain.*) ran before this fit: redo it with the stairs in
     map_yaml = os.path.join(a.out, "map.yaml"); prior_yaml = os.path.join(a.out, "map_terrain_prior.yaml")
     if fits and os.path.isfile(map_yaml) and os.path.isfile(prior_yaml):

@@ -24,6 +24,11 @@ the navigation-time nodes treat it exactly like a staircase segment; faces are s
 (_same_flight strict), and the level top between an up face and the opposite down face joins the segment (hump_tops).
 ramps: false in stairs.yaml restores the v0.3.2 fit.
 
+Gentle ramps and the trajectory lane (2026-12-11, docs/design.md 17.4 / 17.8): with ramps, a second pass registers walked
+ramps of 4.1-11.3 deg that the 0.20 slope threshold does not see (gentle_pass, haechi_terrain/gentle.py: fit_ramp only,
+detect 'gentle'); a flight registered from the trajectory alone is +-traj_lane (0.41 m) around the walked line with
+lateral_margin 0.
+
 Port of haechi_sim/scripts/terrain_stairs.py steps 2-3 (offline: 6/6 flights, residual MAD 4-6 cm on that bag), made
 self-contained (numpy + scipy) so the mapping recorder can run it at save time.
 
@@ -56,7 +61,11 @@ DEFAULTS = dict(sensor_height=0.74, min_slope=0.2, min_run=0.6, rise_min=0.10, r
                 # ramp lanes (2026-11-24, see fit_ramp): walked planar faces are registered like flights instead of dropped,
                 # faces are split by position and direction, hump tops join their two faces, narrow stairs keep a strip the
                 # robot fits in. ramps=False is the v0.3.2 fit, unchanged.
-                ramps=True, ramp_lateral_margin=0.10, strip_min=0.82)
+                ramps=True, ramp_lateral_margin=0.10, strip_min=0.82,
+                # 2026-12-11 (docs/design.md 17.4 / 17.8): a trajectory-only flight is +-traj_lane around the walked line
+                # (was 0.8: its real width is unknown; 0.41 = strip_min / 2, the narrowest strip the robot fits in);
+                # gentle_pass = the second pass for 4.1-11.3 deg ramps (its gentle_* numbers: haechi_terrain/gentle.py)
+                traj_lane=0.41, gentle_pass=True)
 DEFAULTS.update(config.load("stairs_fit"))      # config/setups/haechi/stairs.yaml wins
 
 
@@ -597,11 +606,12 @@ def fit_ramp(fl, P, c):
     co, inl, r = fit
     rms = float(np.sqrt(np.mean(r[inl] ** 2)))
     st.update(rms=rms, n=int(seed.sum()))                            # the swath under the walked line, until the lane is found
+    gmin = float(c.get("ramp_min_gradient", 0.15))                   # plane slope bound; the gentle pass (17.8) may lower it
 
     def geom(co, lo, hi):
         g = co[:2]; gn = float(np.linalg.norm(g))
-        if not 0.15 <= gn <= 1.0:
-            return "plane slope %.2f outside 0.15..1.0" % gn
+        if not gmin <= gn <= 1.0:
+            return "plane slope %.2f outside %.2f..1.0" % (gn, gmin)
         if g @ ax_tr < math.cos(math.radians(25)) * gn:
             return "plane gradient more than 25 deg off the walked line"
         ax = g / gn; lat = np.array([-ax[1], ax[0]])
@@ -785,7 +795,15 @@ def fit_run(t, lidar_xyz, pts, c=None, log=print):
     trav, zf, slope_t = find_flights(t, foot, c.min_slope, c.min_run)
     flights = merge_traversals(trav, strict=ramps)
     log("stair traversals %d -> flights %d" % (len(trav), len(flights)))
-    if not flights:
+    gentle = []                              # second pass (docs/design.md 17.8): walked ramps below min_slope, fit_ramp only
+    if ramps and c.get("gentle_pass", False):
+        from .gentle import gentle_traversals
+        try:
+            gentle = gentle_traversals(t, foot, trav, c, log)
+        except Exception as e:  # noqa: BLE001 - an error in the second pass must not cost the map its stairs
+            log("gentle pass skipped (%r)" % e)
+        log("gentle ramp traversals %d" % len(gentle))
+    if not flights and not gentle:
         return [], [], dict(traversals=0)
     # surface-above-foot offset on flat stretches (SLAM foot height vs the surface points under it)
     flat = np.abs(slope_t) < 0.08
@@ -873,11 +891,19 @@ def fit_run(t, lidar_xyz, pts, c=None, log=print):
                 # narrow stairs: the live strip (width - 2 margins) must hold the robot, strip_min = inscribed diameter
                 # 0.62 m + 2 x 0.10 m; lanes >= strip_min + 2 x the publisher's margin (1.32 m) keep that margin, no key
                 m = max(float(c.get("ramp_lateral_margin", 0.10)), 0.5 * (f["width"] - float(c.get("strip_min", 0.82))))
-                if m < float(pub.get("lateral_margin", 0.25)) - 1e-9:
+                # a trajectory-only flight keeps its lateral_margin 0: its +-traj_lane strip is the walked line's (17.4)
+                if f.get("source") != "trajectory" and m < float(pub.get("lateral_margin", 0.25)) - 1e-9:
                     f["lateral_margin"] = round(m, 3)
                     log("flight %d: %.2f m wide, live lateral margin %.3f m" % (len(fits), f["width"], m))
         if idx:
             staircases.append(dict(name="s%d" % (len(staircases) + 1), flights=[i + 1 for i in idx], levels=[round(v, 3) for v in lv]))
+    n_gentle = 0
+    if gentle:                               # each a staircase of its own, before the hump tops (a gentle hump has one too)
+        from .gentle import register_gentle
+        try:
+            n_gentle = register_gentle(gentle, pts, fits, staircases, c, log)
+        except Exception as e:  # noqa: BLE001 - the first pass stays registered
+            log("gentle ramps not registered (%r)" % e)
     info = dict(traversals=len(trav), flights_walked=len(flights), foot_off=foot_off, not_registered_ramp=n_ramp, not_registered_no_data=n_skipped)
     if ramps:
         n_top = 0
@@ -885,15 +911,16 @@ def fit_run(t, lidar_xyz, pts, c=None, log=print):
             n_top = hump_tops(fits, float(pub.get("max_landing", 2.5)), log)
         except Exception as e:  # noqa: BLE001 - the faces stay registered without their top
             log("hump tops skipped (%r)" % e)
-        info.update(ramps=int(n_lane), tops=int(n_top))
+        info.update(ramps=int(n_lane + n_gentle), tops=int(n_top), gentle=int(n_gentle))
     return fits, staircases, info
 
 
 def trajectory_flight(fl, z_bot, z_top, c, log=print):
     """Fallback when the point fit fails (sparse or noisy clouds): the robot DID walk this flight, so register it from the
     trajectory alone. Axis = walked direction, first riser = where the foot height left the lower level, run = where it
-    reached the upper level, n = round(H / rise_prior), lane = +-traj_lane m around the walked line. Marked
-    source 'trajectory' and conf 'low': good enough for the navigation footprint, not for riser-accurate geometry."""
+    reached the upper level, n = round(H / rise_prior), lane = +-traj_lane m around the walked line (0.41: the real width
+    is unknown, docs/design.md 17.4) with lateral_margin 0. Marked source 'trajectory' and conf 'low': good enough for the
+    navigation footprint, not for riser-accurate geometry."""
     p0, p1 = np.array(fl["p0"], float), np.array(fl["p1"], float)
     L = np.linalg.norm(p1 - p0)
     H = z_top - z_bot
@@ -907,11 +934,11 @@ def trajectory_flight(fl, z_bot, z_top, c, log=print):
     s0 = 0.3
     if s0 + (n - 1) * tread > L - 0.3:
         tread = max(c.tread_min, (L - 0.6) / max(n - 1, 1))
-    half = float(c.get("traj_lane", 0.8))
-    log("flight z %.2f -> %.2f: point fit failed -> trajectory-only flight (%d x %.3f m, tread %.3f, lane +-%.1f m)" % (z_bot, z_top, n, rise, tread, half))
+    half = float(c.get("traj_lane", 0.41))
+    log("flight z %.2f -> %.2f: point fit failed -> trajectory-only flight (%d x %.3f m, tread %.3f, lane +-%.2f m)" % (z_bot, z_top, n, rise, tread, half))
     return dict(n=n, rise=rise, tread=tread, s0=s0, z_bot=float(z_bot), z_top=float(z_top), H=float(H), resid_mad=float("nan"), n_pts=0,
                 slope_deg=float(np.degrees(np.arctan2(rise, tread))), n_basis="trajectory", cost_by_n={}, l_lo=-half, l_hi=half, width=2 * half,
-                p0=p0.tolist(), axis=ax.tolist(), lat=lat.tolist(), L=float(L), source="trajectory", conf="low")
+                p0=p0.tolist(), axis=ax.tolist(), lat=lat.tolist(), L=float(L), source="trajectory", conf="low", lateral_margin=0.0)
 
 
 def write_yaml(path, fits, staircases, meta):
@@ -921,7 +948,9 @@ def write_yaml(path, fits, staircases, meta):
             "n_basis", "n_pts", "traversals", "source", "conf", "ramp_mad", "line_mad",
             # ramp lanes (2026-11-24): kind 'ramp' + its plane, plane_rms (every face measured), the per-flight live margin,
             # top_to (1-based flight whose crest faces this one across a hump top)
-            "kind", "run", "plane", "plane_rms", "floor_rms", "lateral_margin", "top_to")
+            "kind", "run", "plane", "plane_rms", "floor_rms", "lateral_margin", "top_to",
+            # gentle ramps (docs/design.md 17.8): detect 'gentle' = registered by the second pass
+            "detect")
 
     def clean(v):
         if isinstance(v, (np.floating, float)):

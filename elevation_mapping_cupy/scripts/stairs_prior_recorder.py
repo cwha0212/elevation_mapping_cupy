@@ -60,6 +60,8 @@ class StairsRecorder(Node):
         # memory bound: every prune_every merges drop voxels last seen > keep_recent_s ago that lie farther than keep_r from
         # every stair traversal found so far (the fit only reads +-2 m along / +-2.5 m across a flight). Without it the table
         # grew with the mapped area: 7.0 M voxels / 629 MB RSS for the 334 s 1f bag.
+        # The gentle-ramp candidates of the fit's second pass (haechi_terrain/gentle.py, docs/design.md 17.8) count as
+        # traversals here too, without its level condition: otherwise the points of a gentle ramp were pruned before the fit.
         self.prune_every = int(g("prune_every", 10)); self.keep_recent_s = float(g("keep_recent_s", 60.0)); self.keep_r = float(g("keep_r", 4.0))
         self.n_pruned = 0
         self.run_fit = bool(g("run_fit", True))
@@ -199,6 +201,7 @@ class StairsRecorder(Node):
         sf = self._stairs_fit()
         foot = tr[:, 1:4].copy(); foot[:, 2] -= self.sensor_height
         trav, _, _ = sf.find_flights(tr[:, 0] - tr[0, 0], foot)
+        trav = trav + self._gentle_candidates(tr[:, 0] - tr[0, 0], foot)
         if trav:
             from scipy.spatial import cKDTree
             idx = np.concatenate([np.arange(d["i0"], d["i1"] + 1) for d in trav])
@@ -214,6 +217,14 @@ class StairsRecorder(Node):
         self.keys, self.sum, self.cnt = self.keys[keep], self.sum[keep], self.cnt[keep]
         self.frames, self.tfirst, self.tlast = self.frames[keep], self.tfirst[keep], self.tlast[keep]
         self.n_pruned += n0 - len(self.keys)
+
+    def _gentle_candidates(self, t, foot):
+        """The fit's second-pass candidates (gentle ramps, no level condition) when the fit will run that pass, else []."""
+        c = self._stairs_fit().cfg()
+        if not (c.get("ramps", False) and c.get("gentle_pass", False)):
+            return []
+        from haechi_terrain import gentle
+        return gentle.gentle_candidates(t, foot, c)[0]
 
     def _stairs_fit(self):
         if not hasattr(self, "_sf"):

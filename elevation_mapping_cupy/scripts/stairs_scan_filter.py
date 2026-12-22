@@ -8,8 +8,9 @@ terrain grid says. This node removes exactly those returns: a beam whose endpoin
 terrain_grid_node stairs grid: registered stairs = 70) is set to +inf,
 dilated by dilate_cells. +inf (not NaN) because the collision monitor ignores out-of-range values and the obstacle
 layer (inf_is_valid: true) uses them as clearing rays, so marks left from before the flight was recognised are wiped.
-On a stair segment the 2D scan itself is unreliable: its height band is fixed in odom_2d (not relative to the ground
-under the robot) and patchwork's ground fit breaks on the steps, so from flight A-1 the whole lower floor (z -0.73, at
+On a stair segment the 2D scan itself is unreliable: its height band is fixed to the sensor (since NAVI 7e581c3,
+2026-11-26: sensor-frame z in [-0.74, 0.30], the lower edge being the ground under a level sensor; before that it was
+fixed in odom_2d), not relative to the ground under the robot, and patchwork's ground fit breaks on the steps, so from flight A-1 the whole lower floor (z -0.73, at
 the band edge) came through as obstacles and the global planner found no path down (sim D1, 2026-10-29). So while
 stairs_reclear reports the robot on a stair segment (/terrain/on_stairs; defer_on_stairs), beams ending on a cell the terrain grid calls traversable
 (/terrain/local_grid < free_below) are dropped as well: the elevation map, which judges height relative to the ground,
