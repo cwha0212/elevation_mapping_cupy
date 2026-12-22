@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import os
+
 import message_filters
 import numpy as np
 from functools import partial
@@ -105,6 +107,7 @@ class ElevationMappingNode(Node):
         self.register_timers()
         self.register_services()
         self._last_t = None
+        self._last_fused_t = None      # stamp of the last point cloud that went into the map
 
     def initialize_elevation_mapping(self) -> None:
         self.param.update()
@@ -176,6 +179,35 @@ class ElevationMappingNode(Node):
         self._leg_ring = ring if len(ring) == 3 and max(ring) > 0.0 and self._body_box is not None else None
         self._leg_rise = float(self.get_parameter('leg_rise').value)
         self._legs_cut = 0
+        # Overhead structure seen from a higher level (docs/design.md 17.36, haechi_terrain/ceiling.py): with the
+        # heights the mapping run recorded next to ground_prior (<dir>/terrain_height.npz), a point more than
+        # ceiling_clear [m] above the known ground under it is dropped before fusion. 0 = off (the default). A point no
+        # more than ceiling_own [m] above the surface the robot stands on (sensor z - sensor_height) is always kept:
+        # the record holds one height per cell, and under an upper floor it can be the lower one.
+        for name, default in (("ground_prior", ""), ("ceiling_clear", 0.0), ("ceiling_reach", 0.2), ("ceiling_own", 0.5)):
+            if not self.has_parameter(name):
+                self.declare_parameter(name, default)
+        self._ceiling_clear = float(self.get_parameter('ceiling_clear').value)
+        self._ceiling_own = float(self.get_parameter('ceiling_own').value)
+        self._ground = None
+        self._ceiling_cut = 0
+        prior = str(self.get_parameter('ground_prior').value).strip()
+        if self._ceiling_clear > 0.0 and prior:
+            from haechi_terrain import ceiling
+            self._ceiling = ceiling
+            height_npz = prior if prior.endswith(".npz") else os.path.join(os.path.dirname(os.path.abspath(prior)), "terrain_height.npz")
+            try:
+                self._ground = ceiling.load_ground(height_npz, float(self.get_parameter('ceiling_reach').value))
+            except Exception as e:  # noqa: BLE001  (a broken record must not stop the mapper)
+                self.get_logger().error(f"ceiling: cannot read {height_npz}: {e}")
+            if self._ground is None:
+                self.get_logger().info(f"ceiling: no recorded ground at {height_npz}, the rule is off")
+            else:
+                n = int(np.isfinite(self._ground[0]).sum())
+                self.get_logger().info(
+                    f"ceiling: points more than {self._ceiling_clear:.2f} m above the recorded ground and more than "
+                    f"{self._ceiling_own:.2f} m above the robot's standing level (sensor - {self._sensor_height:.2f} m) "
+                    f"are dropped ({n} cells of {self._ground[3]:.2f} m from {height_npz})")
         subscribers_params = self.get_parameters_by_prefix('subscribers')
         self.my_subscribers = {}
         for param_name, param_value in subscribers_params.items():
@@ -466,7 +498,12 @@ class ElevationMappingNode(Node):
             return
         gm = GridMap()
         gm.header.frame_id = self.map_frame
-        gm.header.stamp = self._last_t if self._last_t is not None else self.get_clock().now().to_msg()
+        # The stamp says how fresh the GEOMETRY is: the last point cloud that was fused. _last_t also moves with camera
+        # frames and with clouds dropped for want of a transform, so a map frozen by a dead lidar or a lost TF kept
+        # a fresh stamp (terrain_grid_node's drop_input_timeout reads it; safety review 2026-12-10).
+        # Before the first fused cloud the map holds no measurement at all: the stamp stays zero, which reads as stale.
+        if self._last_fused_t is not None:
+            gm.header.stamp = self._last_fused_t
         gm.info.resolution = self._map.resolution
         actual_map_length = (self._map.cell_n - 2) * self._map.resolution
         gm.info.length_x = actual_map_length
@@ -757,6 +794,20 @@ class ElevationMappingNode(Node):
         keep[ring_idx[leg]] = False
         return pts[keep]
 
+    def _cut_ceiling(self, pts: np.ndarray, R: np.ndarray, t_np: np.ndarray) -> np.ndarray:
+        """Drop the points that are more than ceiling_clear above the recorded ground under them and more than
+        ceiling_own above the surface the robot stands on (17.36)."""
+        keep = self._ceiling.keep_mask(pts @ R.T + t_np, *self._ground, self._ceiling_clear,
+                                       stand_z=float(t_np[2]) - self._sensor_height, own=self._ceiling_own)
+        dropped = int(keep.size - np.count_nonzero(keep))
+        if not dropped:
+            return pts
+        self._ceiling_cut += dropped
+        self.get_logger().info(
+            f"Ceiling filter dropped {dropped} points above the recorded ground ({self._ceiling_cut} so far).",
+            throttle_duration_sec=10.0)
+        return np.ascontiguousarray(pts[keep], dtype=np.float32)
+
     def pointcloud_callback(self, msg: PointCloud2, sub_key: str) -> None:
         pts = _pointcloud2_xyz_f32(msg)
         if self._body_box is not None and self._body_filter:
@@ -790,7 +841,12 @@ class ElevationMappingNode(Node):
             pts = self._cut_legs(pts, R, t_np)
             if pts.size == 0:
                 return
+        if self._ground is not None:
+            pts = self._cut_ceiling(pts, R, t_np)
+            if pts.size == 0:
+                return
         self._map.input_pointcloud(pts, ["x", "y", "z"], R, t_np, 0, 0)
+        self._last_fused_t = msg.header.stamp
         self._pointcloud_process_counter += 1
         self.get_logger().info(
             f"Fused point clouds from '{sub_key}': {self._pointcloud_process_counter}",
@@ -822,11 +878,13 @@ class ElevationMappingNode(Node):
         """Cells under the body polygon get the ground the robot is standing on.
 
         The lidars never see under the body, so those cells kept whatever hit them last (leg returns, LIO-init
-        noise) and the robot's own footprint read as a 0.3-0.6 m step. The robot IS standing there: write
-        elevation = sensor z - sensor_height with a small variance, overwriting the stale value. Variance is kept
-        above the floor so a later proper measurement (after the robot moved on) still updates the cell.
+        noise) and the robot's own footprint read as a 0.3-0.6 m step. The robot IS standing there: write the
+        plane of the body through sensor z - sensor_height (haechi_terrain.body_prior: tilted with the body, flat on
+        level ground) with a small variance, overwriting the stale value. Variance is kept above the floor so a later
+        proper measurement (after the robot moved on) still updates the cell.
         """
         import cupy as cp
+        from haechi_terrain.body_prior import plane_heights
         m = self._map
         n = m.cell_n; res = m.resolution
         centre = self._get_map_center()
@@ -844,13 +902,15 @@ class ElevationMappingNode(Node):
         rows_d = cp.asarray(rr.ravel()[inside]); cols_d = cp.asarray(cc.ravel()[inside])
         # map heights are stored relative to the map centre z (see get_upper_bound: + self.center[2])
         z = float(trans[2] - centre[2]) - self._sensor_height
-        m.elevation_map[0][rows_d, cols_d] = z
+        zc = float(trans[2] - centre[2]) + plane_heights(cx[inside] - trans[0], cy[inside] - trans[1], rot, self._sensor_height)
+        m.elevation_map[0][rows_d, cols_d] = cp.asarray(zc, dtype=m.elevation_map.dtype)
         m.elevation_map[1][rows_d, cols_d] = 0.02
         m.elevation_map[2][rows_d, cols_d] = 1.0
         m.elevation_map[7][rows_d, cols_d] = cp.maximum(m.elevation_map[7][rows_d, cols_d], 10.0)   # sample_count: standing ground is well known
         self._prior_writes += 1
         if self._prior_writes % 200 == 1:
-            self.get_logger().info(f"body prior: {int(inside.sum())} cells under the footprint set to z={z + float(centre[2]):.2f} (writes {self._prior_writes})")
+            tilt = float(np.degrees(np.arccos(np.clip(float(rot[2, 2]), -1.0, 1.0))))
+            self.get_logger().info(f"body prior: {int(inside.sum())} cells under the footprint, ground under the sensor z={z + float(centre[2]):.2f}, tilt {tilt:.1f} deg (writes {self._prior_writes})")
 
     def update_variance(self) -> None:
         self._map.update_variance()

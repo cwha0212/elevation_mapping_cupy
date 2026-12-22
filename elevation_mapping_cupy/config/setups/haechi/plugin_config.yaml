@@ -113,3 +113,44 @@ semantic_safety_filter:
     rescue_logit: -2.0
     rescue_min_base: 0.2
     rescue_value: 0.5
+# Drop guard, part A (docs/design.md section 3, drop_filter.py): edges of the surface the robot stands on that fall
+# >= min_drop, proven by a fresh lower cell beyond the lidar shadow or by the upper bound through it. Layer "drop":
+# drop height [m] on a band at the edge, 0.0 on cells re-observed level (release evidence), NaN elsewhere. Only
+# terrain_grid_node reads it; haechi.launch.py requests it (elevation_map_terrain) when drop_guard is on, and a layer
+# nobody requests is never computed.
+# Do NOT add "drop" to drivability_filter.layers: mixed into drivability a drop is one more lethal cell, which clearBody
+# erases next to the robot and the global memory cannot tell from a wall (Run B, the robot fell backwards).
+# A bad value here (non-positive min_drop / level_band / sensor_height / max_run / band_down, release_step >= min_drop)
+# stops the mapper at start-up on purpose.
+drop_filter:
+  enable: True
+  fill_nan: False
+  is_height_layer: False
+  layer_name: "drop"                        # m on the band, 0.0 level re-observed, NaN no information
+  extra_params:
+    min_drop: 0.30                          # m: a drop the robot must not take
+    level_band: 0.25                        # m: edges within this of the ground under the robot (not planter / wall tops)
+    reach_height: 1.0                       # m: ... and edges of what that ground continues into without a step (a ramp, the platform at its top), up to this far above or below; 0 = the robot's level only
+    reach_slope: 0.45                       # tan 24 deg: steepest slope the surface is followed over
+    reach_tol: 0.03                         # m: height noise on top of that between two cells
+    reach_dist: 4.0                         # m: how far the surface is followed
+    reach_range: 2.5                        # m: ... and only this close to the sensor (farther, the map's height errors reach min_drop)
+    reach_min_drivability: 0.3              # cells the drivability layer scores below this are not followed over (rough ground, vegetation)
+    sensor_height: 0.74                     # m: lidar_frame above the ground; must match the profile (the launch warns at > 0.02 m)
+    max_run: 2.5                            # m: walk across the shadow (a 1.2 m drop is proven ~0.41 x edge range past it)
+    band_up: 0.05                           # m: band onto the surface behind the edge
+    band_down: 0.40                         # m: band over the edge, >= front extension 0.28 + ring 0.04 + one cell
+    edge_gap: 0.20                          # m: unseen floor before the drop (lidar blind zone): band anchored at least this far before the first cell proven lower (< band_down)
+    edge_min_samples: 2                     # clouds an edge cell needs
+    release_min_samples: 3                  # clouds a cell needs to give release evidence
+    back_step: 0.10                         # m: surface two cells behind the edge at its height (drops thin low-wall tops)
+    face_min: 0.05                          # m: lower than this below the edge may hang on the cliff face
+    face_slope: 1.73                        # tan 60 deg: ... and below this slope from the edge
+    low_max_age: 3.0                        # s: a lower cell counts only if measured this recently (z jumps leave stale floors)
+    use_upper_bound: True                   # the shadow's upper bound proves the drop without seeing the floor
+    consistency: 0.5                        # a lower cell must lie beyond half the edge's own shadow length
+    consistency_min_range: 1.5              # m: edges closer than this skip the consistency test
+    ray_clearance: 0.15                     # m: far evidence is ignored when measured ground on the sensor's ray to it stands this far above the ray (< min_drop)
+    ray_min_range: 2.5                      # m: evidence at least this far from the sensor gets the ray test (flat floor read as a drop while the body rocks, 2026-12-10)
+    release_radius: 0.10                    # m: 5 x 5 cells known and level around a release cell
+    release_step: 0.20                      # m: largest step inside that square; must stay below min_drop
