@@ -11,7 +11,9 @@ haechi 포크(elevation_mapping_cupy)의 주요 변경사항을 기록한다. �
 **낙하 가드 (`drop_guard:=log|true|false`, 기본 `log`).** 0.30 m 이상 떨어지는 모서리(플랫폼 가장자리, 옆이 트인 계단의 측면)를
 찾아 `true` 에서는 `/terrain/local_grid` 에 lethal 로, 확정되면 `/terrain/global_grid` 에 벽(100)으로 넣는다. `log` 는 계산과 진단
 토픽(`/terrain/drop_grid`, `/terrain/drop_memory`)만 내고 costmap 은 건드리지 않는다. `false` 는 v0.3.2 와 같은 경로다. 설계와
-구현 중 바뀐 점, 남은 위험은 `docs/design.md`(특히 16절). 같은 구간의 층 건너기 대책(17장)은 Nav2 포크 `navi_nav2` chang_feature와 짝이다(새 기능은 기본 꺼짐). NAVI 변경 없음.
+구현 중 바뀐 점, 남은 위험은 `docs/design.md`(특히 16절). 같은 구간의 층 건너기 대책(17장)은 Nav2 포크 `navi_nav2` chang_feature와 짝이다(새 기능은 기본 꺼짐).
+NAVI 는 한 곳이 짝이다: haechi 의 명령 하한(0.2 m/s · 0.4 rad/s, 후진 한도 -0.2)을 Nav2 yaml 에서 `navi_lidar` 로봇 프로파일
+`elevation.command_floor` 로 옮겼다(NAVI chang_feature, `docs/design.md` 18.11). elevation 쪽 코드는 그대로다.
 
 **실제 로봇 사용 불가 (안전 검토 R1, 2026-12-22, `docs/design.md` 18.9).** 계단 근처에서 로봇 뒤쪽이 내려가는 계단인 채로
 아래층 목표를 받으면, 시험한 네 구성(기본, 후진 -0.1, LaneAlign 만, 전부 켬) 모두에서 꼭대기 모서리를 뒤끝이 넘거나 계단을

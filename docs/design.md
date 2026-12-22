@@ -3177,3 +3177,40 @@ elevation (기존 형식 `영역: 한국어`):
 - 하지 않은 것: 후진 없는 설정으로 통로 왕복·계단 발치·같은 층 주행, 실제 로봇.
 - 자료: `~/data/council_1222_backup/review/r1_isaac_results.md`, `drive/c2_*`, `drive/c3_*`, 그림 `drive/c2_compare.png`, `drive/c3_reverse_limit.png`.
 
+### 18.11 명령 하한을 로봇 프로파일로 옮김 (2026-12-22 오후)
+
+**사용자 지시**: "이거는 일단 해치 전용 적용사항이야. Navi lidar에 있는 profile을 통해서 적용될 수 있도록 작성해줘." 명령 하한과 후진 한도는 haechi 보행 정책 때문에 있는 값인데 로봇 공통 파일(navi_nav2 `nav2_params_elevation.yaml`)에 들어 있었다.
+
+**무엇을 옮겼나** (값은 그대로)
+
+| 값 | 전: navi_nav2 `nav2_params_elevation.yaml` | 후: NAVI `navi_lidar/config/profile/haechi.yaml` `elevation.command_floor` | Nav2 yaml에 남은 값 |
+|---|---|---|---|
+| 명령 하한 | `velocity_smoother.floor_velocity: [0.2, 0.4]` | `floor_velocity: [0.2, 0.4]` | `[0.0, 0.0]` (끔) |
+| 감속 하한 | `collision_monitor.slowdown_floor_velocity: [0.2, 0.4]` | 위 `floor_velocity` 하나가 두 곳에 들어간다 | `[0.0, 0.0]` (끔) |
+| 정지 요청 비율 | `velocity_smoother.floor_start_ratio: 0.25` | `floor_start_ratio: 0.25` | `0.25` (노드 기본값과 같음) |
+| 후진 한도 | `velocity_smoother.min_velocity` x `-0.2` | `reverse_limit: -0.2` | `-0.1` (dev V2.1.1 값) |
+
+**적용 경로**: `navi_lidar nav2.launch.py`가 프로파일을 읽어 고른 params에 넣는다(`_inject_command_floor`, 원본 불변). 해석과 주입 규칙은 `navi_lidar/launch/elevation_profile.py`(`resolve`, `apply_command_floor`) 한 곳에 있다.
+- 넣는 조건은 옮기기 전과 같은 범위다: elevation을 쓰고 params를 프로파일이 골랐을 때. `elevation:=false`(nav2_params.yaml)와 `params_file:=` 직접 지정에는 넣지 않는다(직접 지정 때는 경고가 나온다).
+- 기동 에러로 막는 것: 모르는 키, 한쪽만 0인 하한, 0 초과 1 이하가 아닌 비율, **하한보다 작은 후진 한도**(0은 허용 = 후진 없음). 마지막은 18.10의 "한도 −0.1 + 하한 0.2 → 출력 0"을 설정 단계에서 잡는다.
+- 프로파일의 단위 규칙(각도는 deg)과의 관계: 이 절의 값은 Nav2 파라미터 그대로라 Nav2 단위(m/s, rad/s)로 적었다. 프로파일 README에 그렇게 밝혔다. 소유자가 deg/s 표기를 원하면 키 하나를 바꾸면 된다.
+- 하니스: `~/data/haechi_sim/scripts/nav2_params_stairs.py`가 설치된 navi_lidar의 같은 해석기로 haechi 프로파일 값을 넣는다(하니스 전 경로 공통). `--no-elevation`은 전처럼 넣지 않는다.
+
+**확인** (실패 없음)
+
+| 확인 | 결과 |
+|---|---|
+| 로봇 런치가 만드는 최종 params, 옮기기 전 대 후 | haechi elevation 켬 287개, 끔 262개, guard 254개: 차이 0 |
+| 하니스가 만드는 params, 전 대 후 | 기본 276개, 지형 규칙 켬 279개: 차이 0 |
+| 프로파일 규칙 검사 (정상 6, 거부 12, 주입 4) | 22개 통과 |
+| 실제 기동 `ros2 launch navi_lidar nav2.launch.py robot:=haechi` (PC, 시뮬레이터 없음, 노드 파라미터 읽기) | elevation 켬: 하한 [0.2, 0.4], 후진 −0.2, 두 노드의 하한 로그. `elevation:=false`: 하한 [0, 0], 후진 −0.1. `params_file:=` 직접 지정: 하한 [0, 0], 후진 −0.1 + 경고 |
+| Isaac 주행 1회 (2층 꼭대기를 등지고 1층 목표, 기본 구성) | 도착 28 s, 복구 0. 뒤끝이 모서리를 0.06 m 넘음(1.5 s): 18.10의 −0.2 주행(0.05 m, 1.3 s)과 같은 동작. 하한 아래의 0 아닌 명령 0 / 312 |
+| NAVI dev(v2.3.0)와 3방향 병합 시험 | 코드·프로파일 충돌 없음. `navi_lidar/CHANGELOG.md`만 같은 자리 추가끼리 충돌 |
+
+**짝과 주의**
+- 세 저장소가 짝이다: NAVI(프로파일·런치), navi_nav2(yaml 중립값), 이 저장소(문서만). navi_nav2만 올리면 haechi의 하한이 꺼지고 후진 한도가 −0.1이 된다(dev V2.1.1과 같은 동작). NAVI만 올리고 navi_nav2가 dev V2.1.1이면 하한 키는 무시되고 후진 한도 −0.2만 적용될 것이다(선언되지 않은 파라미터라서; 시험하지 않음).
+- 로컬 NAVI `chang_feature`는 origin/dev보다 19커밋 뒤다. 루트 `CHANGELOG.md`에는 적지 않았다(병합하면 이미 나간 v2.2.0 아래로 들어간다). 릴리스 때 적는다.
+- PC의 navi_lidar 설치본은 복사본이라 `colcon build --packages-select navi_lidar`로 다시 설치했다.
+- 하지 않은 것: 보드·실제 로봇 반영, elevation 끔 분기에 하한 적용(범위 밖), 안전 검토자 재검토(동작이 같아 요청하지 않음).
+- 자료: 주행 기록 `~/data/council_1222_backup/drive/c4_profile_top*`. 위 비교·검사에 쓴 일회용 스크립트와 출력은 확인 뒤 지웠다(사용자 지시). 주석은 코드로 알 수 없는 것만 남겼다(단위, 값의 이유, −0.3을 쓰지 않는 이유).
+
