@@ -3,17 +3,12 @@
     ros2 launch elevation_mapping_cupy haechi.launch.py
 
 Geometry comes from /points/merged_deskewed (frame `lidar_frame`), semantics
-from the front camera. Bring the geometry up on its own first --
-`use_semantics:=false` -- because the camera labels are projected onto the
-elevation surface, so a wrong surface moves the labels with it.
+from the front camera. Bring the geometry up first (`use_semantics:=false`):
+the camera labels are projected onto the elevation surface.
 
-Camera extrinsic below is copied from ~/haechi_data/calib/haechi_calibration.yaml
-(2026-09-03), section `camera.extrinsic`, which is T_lidarframe_camera. Its
-rotation maps camera x/y/z onto lidar_frame -Y / -Z / +X, i.e. right/down/front:
-the optical convention, so it publishes directly against the camera's own
-`camera_color_optical_frame`. Intrinsics from the same file live in
-semantic_sensor/config/haechi.yaml; re-running the calibration means updating
-both.
+The camera extrinsic (T_lidarframe_camera, optical convention) and intrinsics
+are copied from ~/haechi_data/calib/haechi_calibration.yaml. After a
+re-calibration update them here and in semantic_sensor/config/haechi.yaml.
 """
 
 import math
@@ -29,30 +24,27 @@ from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
-# T_lidarframe_camera. Degrees here, radians at the call site -- the same
-# convention navi_lidar's robot profiles use.
+# T_lidarframe_camera: metres, degrees (radians at the call site)
 CAMERA_TRANSLATION = (0.683797, -0.063316, -0.023919)
 CAMERA_RPY_DEG = (-86.6693, -3.3177, -87.4774)
 CAMERA_PARENT_FRAME = "lidar_frame"
 CAMERA_CHILD_FRAME = "camera_color_optical_frame"
 
-# haechi_data/calib/haechi_calibration.yaml, `camera:` -- the robot publishes
-# no CameraInfo, so these travel with the launch instead. Row-major K, the
-# resolution it was calibrated at, and t_reference = t_camera + offset.
+# The robot publishes no CameraInfo, so the calibration travels with the launch:
+# row-major K, the resolution it was calibrated at, t_reference = t_camera + offset.
 CAMERA_K = [632.05027422, 0.0, 626.09047259,
             0.0, 633.89951429, 343.05708742,
             0.0, 0.0, 1.0]
 CAMERA_SIZE = [1280, 720]
 CAMERA_TIME_OFFSET_S = 0.019554
 
-# Drop guard (docs/design.md section 4): terrain_grid_node publishes the live drops, terrain_global_node votes them into
-# its memory and sends a crop back. Both ends of each topic take the name from here.
+# Drop guard (docs/design.md section 4): both ends of each topic take the name from here
 DROP_GRID_TOPIC = "/terrain/drop_grid"
 DROP_MEMORY_TOPIC = "/terrain/drop_memory"
 
 
 def _find_key(d, key):
-    """First value of `key` anywhere in a nested dict (the profile keeps sensor_height under its lidar section)."""
+    """First value of `key` anywhere in a nested dict, or None."""
     if isinstance(d, dict):
         if key in d:
             return d[key]
@@ -64,7 +56,7 @@ def _find_key(d, key):
 
 
 def _stairs_number(name, cfg):
-    """Launch argument `name` as a double parameter; an empty argument is the value of stairs.yaml (cfg)."""
+    """Launch argument `name` as a double parameter; '' = the value of stairs.yaml (cfg)."""
     return ParameterValue(PythonExpression(
         ["'", LaunchConfiguration(name), "'.strip() or '", str(float(cfg[name])), "'"]), value_type=float)
 
@@ -73,13 +65,10 @@ def generate_launch_description():
     share_dir = get_package_share_directory("elevation_mapping_cupy")
     core_param_path = os.path.join(share_dir, "config", "core", "core_param.yaml")
     robot_param_path = os.path.join(share_dir, "config", "setups", "haechi", "haechi.yaml")
-    # Navigation terrain chain (slope/step/roughness/stair_step/drivability/safety).
-    # audit:=true adds the layers the board's driven-ground audit reads. Whatever
-    # the mode, there is exactly one terrain publisher at terrain_fps: the safety
-    # filter's persistence counter advances once per chain evaluation, so a second
-    # publisher naming a plugin layer would change the map, not just the traffic.
+    # Keep exactly one terrain publisher: the safety filter's persistence counter
+    # advances once per chain evaluation, so a second publisher naming a plugin
+    # layer would change the map, not just the traffic.
     plugin_config_path = os.path.join(share_dir, "config", "setups", "haechi", "plugin_config.yaml")
-    # every number of the stairs pipeline (recorder, fit, bake, publisher, scan filter, reclear, terrain_grid stairs cost)
     stairs_yaml = os.path.join(share_dir, "config", "setups", "haechi", "stairs.yaml")
     with open(stairs_yaml) as f:
         stairs_cfg = yaml.safe_load(f) or {}
@@ -91,11 +80,7 @@ def generate_launch_description():
     use_sim_time = LaunchConfiguration("use_sim_time")
     audit = LaunchConfiguration("audit")
     audit_on = PythonExpression(["'", audit, "'.lower() in ('true', '1')"])
-    # Drop guard (2026-12-10, docs/design.md): true = drop edges >= 0.30 m are lethal in the local grid (live + memory)
-    # and, once confirmed, a wall in /terrain/global_grid; log = the same computation and diagnostics (/terrain/drop_grid,
-    # /terrain/drop_memory) with the costmaps untouched; false = off: the 'drop' layer is not requested (the mapper never
-    # computes it), no drop topic exists and every node gets its off value. Any other value counts as true: a typo must
-    # not switch a safety guard off (a WARNING says so).
+    # Values: see the argument's description. Any other value counts as true: a typo must not switch a safety guard off.
     drop_guard = LaunchConfiguration("drop_guard")
     drop_mode = ["'", drop_guard, "'.strip().lower()"]
     drop_on = PythonExpression(drop_mode + [" not in ('false', '0')"])
@@ -105,24 +90,16 @@ def generate_launch_description():
         "(['elevation', 'variance', 'sample_count', 'slope', 'step', 'roughness', 'stairlike', 'drivability', 'safety']"
         " if ", audit_on, " else ['drivability', 'safety'])"
         " + (['drop'] if ", drop_on, " else [])"
-        # MAPPING (2026-12-16, docs/design.md 17.26): terrain_prior_recorder also keeps the measured height
-        # (terrain_height.npz, read by the map_terrain merge), so the terrain topic carries 'elevation' while
-        # prior_record is on. One more 200 x 200 float layer at terrain_fps; navigation (prior_record false) is unchanged.
+        # MAPPING: terrain_prior_recorder also keeps the measured height (docs/design.md 17.26)
         " + (['elevation'] if (", prior_rec_on, " and not ", audit_on, ") else [])"])
     terrain_basic = PythonExpression(["['elevation'] if ", audit_on, " else ['safety']"])
-    # stairs:=true (2026-10-29): terrain_grid_node lifts the stairs registered at mapping time (stairs_map -> stairs_prior_publisher
-    # -> stairs_prior_topic) to a low uniform cost and publishes /terrain/stairs_grid; the scan filter
-    # republishes /scan as /scan_nav without the beams that end on stairs (Nav2 then reads /scan_nav through the stairs
-    # params variant). Off by default: the robot's plain navigation is unchanged.
+    # stairs:=true also needs Nav2 to read /scan_nav (its stairs params variant)
     stairs_on = PythonExpression(["'", LaunchConfiguration("stairs"), "'.lower() in ('true', '1')"])
-    # a registered stairs map (map_stairs.yaml from the mapping run) feeds the prior topic unless one is given explicitly
+    # an explicit stairs_prior_topic wins over the one stairs_map feeds
     stairs_map_on = PythonExpression(["(", stairs_on, ") and '", LaunchConfiguration("stairs_map"), "' != ''"])
     stairs_prior = PythonExpression(["('", LaunchConfiguration("stairs_prior_topic"), "' or ('/terrain/stairs_prior' if ",
                                      stairs_map_on, " else '')) if ", stairs_on, " else ''"])
-    # Obstacles on registered flights (2026-12-16, docs/design.md 17.27): stairs_prior_publisher compares the mapper's
-    # elevation with the registered surface. true = the marked cells are lethal in /terrain/local_grid and a wall in
-    # /terrain/global_grid; log = /terrain/flight_obstacles and the log only, the grids untouched; false = off (the
-    # publisher does not subscribe to the elevation map). Only with a stairs map. Any other value counts as true.
+    # Obstacles on registered flights (docs/design.md 17.27), only with a stairs map. Any other value counts as true.
     obstacle_mode = ["'", LaunchConfiguration("stairs_obstacle"), "'.strip().lower()"]
     obstacle_on = PythonExpression(["(", stairs_map_on, ") and "] + obstacle_mode + [" not in ('false', '0')"])
     obstacle_apply = PythonExpression(["(", stairs_map_on, ") and "] + obstacle_mode + [" not in ('false', '0', 'log')"])
@@ -130,9 +107,8 @@ def generate_launch_description():
     obstacle_source = str(pub_cfg.get("obstacle_source_topic") or "")
     obstacle_topic = str(pub_cfg.get("obstacle_topic") or "/terrain/flight_obstacles")
     speed_cfg = stairs_cfg["terrain_speed_limit"]["ros__parameters"]
-    # Drop guard wiring. The registered flights' full-width footprints come from stairs_prior_publisher (only with a
-    # stairs map); the drop memory lives in terrain_global_node (only with global_grid). Numbers from stairs.yaml, typed
-    # here because the C++ node refuses an int where it declared a double.
+    # Drop guard wiring: the lane needs a stairs map, the memory needs global_grid. stairs.yaml's numbers are typed here
+    # because the C++ node refuses an int where it declared a double.
     lane_topic = str(((stairs_cfg.get("stairs_prior_publisher") or {}).get("ros__parameters") or {}).get("lane_topic") or "")
     drop_lane_topic = PythonExpression(["'" + lane_topic + "' if (", drop_on, ") and (", stairs_map_on, ") else ''"])
     global_on = PythonExpression(["'", LaunchConfiguration("global_grid"), "'.lower() in ('true', '1')"])
@@ -143,10 +119,8 @@ def generate_launch_description():
                        "drop_latch_frames": int, "drop_lane_wait": float}
     drop_grid_params = {k: t(grid_cfg[k]) for k, t in drop_grid_types.items() if k in grid_cfg}
     drop_memory_params = (stairs_cfg.get("terrain_global_node") or {}).get("ros__parameters") or {}
-    # Speed limit (docs/design.md 17.5): false = no node; log (default) = evaluated and published on
-    # /terrain/speed_limit_state only, the robot's speed untouched; true = also /speed_limit for the controller. Any other
-    # value counts as true (the node warns). Its drop input exists only with the drop guard on, its gates only with a
-    # stairs map (stairs_prior_publisher sends them).
+    # Speed limit (docs/design.md 17.5): any other value counts as true. Its drop input exists only with the drop guard
+    # on, its gates only with a stairs map.
     speed_limit = LaunchConfiguration("speed_limit")
     speed_limit_on = PythonExpression(["'", speed_limit, "'.strip().lower() not in ('false', '0')"])
     gates_topic = str(((stairs_cfg.get("stairs_prior_publisher") or {}).get("ros__parameters") or {}).get("gates_topic") or "")
@@ -173,14 +147,6 @@ def generate_launch_description():
         ],
     )
 
-    # SAM-TP, the same model the simulated path runs. This branch used to be
-    # semantic_sensor's Cityscapes classifier and was left behind when SAM-TP
-    # replaced it: the real robot has been running with no camera verdict at
-    # all, which is why `safety` here has been nothing but the geometry.
-    #
-    # haechi publishes no CameraInfo, so the calibration is injected -- K and
-    # size straight from haechi_calibration.yaml, and the camera-to-reference
-    # time offset with them.
     semantic_node = Node(
         package="elevation_mapping_cupy",
         executable="samtp_node.py",
@@ -191,11 +157,8 @@ def generate_launch_description():
         parameters=[
             {
                 "engine_path": LaunchConfiguration("samtp_engine"),
-                # Straight off the camera's own topic. SAM-TP decodes JPEG
-                # itself, so the decode hop that used to sit here is gone --
-                # and with it a QoS mismatch that silently starved the whole
-                # branch: image_transport's republish subscribes reliably,
-                # the camera publishes best effort, and nothing crossed.
+                # No image_transport republish in between: it subscribes
+                # reliably, the camera publishes best effort, nothing crosses.
                 "image_topic": "/camera/image_raw/compressed",
                 "camera_k": CAMERA_K,
                 "camera_size": CAMERA_SIZE,
@@ -206,20 +169,12 @@ def generate_launch_description():
         ],
     )
 
-    # Self-body cut, the same polygon navi_lidar v0.6.4 applies at merge time
-    # (footprint, horizontal, z-independent), for bags recorded before that
-    # version existed; on the robot it repeats navi_lidar's cut. The box is
-    # navi's haechi footprint in lidar_frame: nav2.footprint (base_link)
-    # shifted by odom_2d_to_base_link (+0.23, -0.105), i.e. x -0.53..0.77,
-    # y -0.38..0.18 -- 1.30 x 0.56 m, measured 2026-09-16. It runs inside
-    # the mapper's cloud callback; nothing else is filtered.
-    # navi_lidar's own self-body polygon: profile nav2.footprint (base_link) + odom_2d_to_base_link -> lidar_frame,
-    # the same list lidar.launch.py injects as footprint_polygon. One source of truth for the driver cut, the
-    # mapper's body cut / leg ring / standing prior and the terrain grid's under-body clearing.
+    # body_polygon in lidar_frame: the navi_lidar profile's nav2.footprint (base_link) + odom_2d_to_base_link, the same list
+    # lidar.launch.py injects as footprint_polygon. One source for the driver's cut, the mapper and the terrain grid.
     body_polygon, sensor_height = [], 0.74
-    base_polygon = []       # the same polygon in base_link (terrain_speed_limit's footprint box)
-    # The drop guard never writes into the Nav2 costmap footprint: body polygon + nav2.footprint_padding on every side,
-    # + nav2.footprint_front_extension ahead (navi's nav2.launch.py defaults the extension to collision_stop_margin).
+    base_polygon = []       # the same polygon in base_link
+    # The drop guard never writes into the Nav2 costmap footprint: body polygon + footprint_padding on every side,
+    # + footprint_front_extension ahead (defaults to collision_stop_margin, as in navi's nav2.launch.py).
     drop_padding, drop_front = 0.03, 0.25
     try:
         robot = os.environ.get("ROBOT_TYPE", "").strip() or "haechi"
@@ -246,8 +201,8 @@ def generate_launch_description():
             drop_front = float(front)
     except Exception as e:  # noqa: BLE001 - profile missing: fall back to the hard-coded box below
         print("[haechi.launch] navi_lidar profile not used (%s): body box fallback" % e)
-    # terrain_speed_limit's footprint box (base_link x_min, x_max, y_min, y_max): the Nav2 costmap footprint, i.e. the body
-    # + padding on every side + the front extension ahead; without a profile the node's default (-0.79, 0.82, +-0.31)
+    # terrain_speed_limit's footprint box (base_link x_min, x_max, y_min, y_max) = the Nav2 costmap footprint; without a
+    # profile the node's default
     speed_footprint = {}
     if base_polygon:
         xs, ys = [p[0] for p in base_polygon], [p[1] for p in base_polygon]
@@ -255,14 +210,13 @@ def generate_launch_description():
                                          min(ys) - drop_padding, max(ys) + drop_padding]}
     body_filter = LaunchConfiguration("body_filter")
     body_margin = LaunchConfiguration("body_margin")
-    # The box is always handed over: the leg ring is defined around it even
-    # when the merge-time cut upstream has already emptied it.
+    # The footprint box in lidar_frame, handed over even with body_filter off:
+    # the leg ring is defined around it.
     body_min = PythonExpression(["[-0.53 - ", body_margin, ", -0.38 - ", body_margin, ", -10.0]"])
     body_max = PythonExpression(["[0.77 + ", body_margin, ", 0.18 + ", body_margin, ", 10.0]"])
 
-    # Drop guard start-up checks, printed only when it is on. drop_filter judges every edge against the ground the robot
-    # stands on, h = elevation + its own sensor_height (plugin_config.yaml): a value off the profile's shifts the 0.30 m
-    # threshold by the difference. Without the plugin the 'drop' layer never comes and terrain_grid_node goes blind.
+    # Drop guard start-up checks. drop_filter uses its own sensor_height (plugin_config.yaml): a value off the profile's
+    # shifts the 0.30 m drop threshold by the difference.
     drop_checks = [LogInfo(
         condition=IfCondition(PythonExpression(drop_mode + [" not in ('true', '1', 'log', 'false', '0')"])),
         msg=["WARNING: drop_guard '", drop_guard, "' is not true | log | false: treated as true"])]
@@ -311,10 +265,6 @@ def generate_launch_description():
         ],
     )
 
-    # Local costmap feed: the safety layer as an OccupancyGrid, cut at
-    # grid_threshold (the geometry-only /terrain/local_grid_geom uses the same
-    # cut), so Nav2's local window gets free / lethal / unknown straight from
-    # the judged map.
     terrain_grid = Node(
         package="elevation_mapping_cupy",
         executable="terrain_grid_node",
@@ -333,7 +283,7 @@ def generate_launch_description():
                 "body_frame": "lidar_frame",
                 "body_margin": LaunchConfiguration("body_margin_grid"),
                 "body_tail": 0.40,
-                # walls in the body margin kept (docs/design.md 17.28): stairs.yaml's numbers, switched by body_wall
+                # walls in the body margin kept (docs/design.md 17.28); 0 = off
                 "body_wall_cells": ParameterValue(PythonExpression([
                     "%d if '" % int(grid_cfg.get("body_wall_cells", 8)), LaunchConfiguration("body_wall"),
                     "'.strip().lower() in ('true', '1') else 0"]), value_type=int),
@@ -342,7 +292,6 @@ def generate_launch_description():
                 "stairs_cost": LaunchConfiguration("stairs_cost"),
                 "lethal_min_cluster": LaunchConfiguration("terrain_speckle_min"),
                 "speckle_cost": int(stairs_cfg["terrain_grid_node"]["ros__parameters"]["speckle_cost"]),
-                # drop guard: drop_guard:=false hands the off values (no layer, no topics) and the node runs as before
                 "drop_layer": PythonExpression(["'drop' if ", drop_on, " else ''"]),
                 "drop_apply": ParameterValue(drop_apply, value_type=bool),
                 "drop_output_topic": DROP_GRID_TOPIC,
@@ -371,19 +320,16 @@ def generate_launch_description():
         name="stairs_prior_publisher",
         output="screen",
         condition=IfCondition(stairs_map_on),
-        # the lane grid exists for the drop guard only: drop_guard:=false blanks stairs.yaml's lane_topic (no topic)
+        # the launch switches come after stairs_yaml and override it
         parameters=[stairs_yaml, {"use_sim_time": use_sim_time, "stairs_map": LaunchConfiguration("stairs_map"),
                                   "lane_topic": PythonExpression(["'" + lane_topic + "' if ", drop_on, " else ''"]),
-                                  # obstacles on the flights: stairs.yaml's topic, then the switch (stairs_obstacle)
                                   "obstacle_source_topic": PythonExpression(["'" + obstacle_source + "' if ", obstacle_on, " else ''"]),
                                   "obstacle_apply": ParameterValue(obstacle_apply, value_type=bool),
                                   "obstacle_onset_far_s": _stairs_number("obstacle_onset_far_s", pub_cfg),
                                   "obstacle_tol_min": _stairs_number("obstacle_tol_min", pub_cfg),
-                                  # the mapper's standing plane under the body is not a measurement of the flight
                                   "body_polygon": body_polygon if body_polygon else [0.0], "body_frame": "lidar_frame"}],
     )
 
-    # NAVIGATION: speed limit near registered flights and live drops (docs/design.md 17.5); speed_limit:=false = no node
     terrain_speed_limit = Node(
         package="elevation_mapping_cupy",
         executable="terrain_speed_limit.py",
@@ -397,7 +343,7 @@ def generate_launch_description():
                                   "drop_limit": _stairs_number("drop_limit", speed_cfg), **speed_footprint}],
     )
 
-    # MAPPING: register the stairs the robot walks (trajectory + accumulated clouds -> map_stairs.yaml/png in prior_out_dir)
+    # MAPPING
     stairs_recorder = Node(
         package="elevation_mapping_cupy",
         executable="stairs_prior_recorder.py",
@@ -418,8 +364,6 @@ def generate_launch_description():
         parameters=[stairs_yaml, {"use_sim_time": use_sim_time}],
     )
 
-    # Global memory of the terrain grid on the Nav2 map geometry (merged with /map) for the GLOBAL costmap: the
-    # elevation map is a 10 m window, the planner needs what the robot has already judged (2026-10-20).
     terrain_global = Node(
         package="elevation_mapping_cupy",
         executable="terrain_global_node.py",
@@ -436,18 +380,15 @@ def generate_launch_description():
                      "judge_radius": LaunchConfiguration("judge_radius"),
                      "forget_s": ParameterValue(LaunchConfiguration("terrain_forget_s"), value_type=float),
                      "lethal_forget_s": ParameterValue(LaunchConfiguration("terrain_lethal_forget_s"), value_type=float),
-                     # drop memory: stairs.yaml's numbers, then the switch (drop_guard:=false = no drop input, no memory)
+                     # stairs.yaml's numbers first: the drop_guard switches below must override them
                      **drop_memory_params,
                      "drop_topic": PythonExpression(["'" + DROP_GRID_TOPIC + "' if ", drop_on, " else ''"]),
                      "drop_apply": ParameterValue(drop_apply, value_type=bool),
                      "drop_memory_topic": DROP_MEMORY_TOPIC,
-                     # obstacles on registered flights: a wall in the global grid (stairs_obstacle:=true only)
                      "flight_obstacle_topic": PythonExpression(["'" + obstacle_topic + "' if ", obstacle_apply, " else ''"])}],
     )
 
-    # LOCALIZATION with a terrain prior: replace Nav2's 2D map with map_terrain.yaml from the prior's folder (SLAM walls +
-    # terrain cost, terrain_map_merge.py; built on the fly from map.yaml + the prior if missing) through
-    # /map_server/load_map, and keep it there if the orchestrator reloads map.yaml. Nothing runs without terrain_prior.
+    # LOCALIZATION, only with a terrain prior
     terrain_prior = LaunchConfiguration("terrain_prior")
     map_loader = Node(
         package="elevation_mapping_cupy",
@@ -460,8 +401,7 @@ def generate_launch_description():
                      "load_map_service": LaunchConfiguration("load_map_service")}],
     )
 
-    # MAPPING: record the terrain analysis and save it as the terrain prior (map_terrain_prior.pgm/yaml + npz) that the
-    # navigation stack loads through terrain_prior / terrain_global_node (2026-10-21).
+    # MAPPING
     prior_recorder = Node(
         package="elevation_mapping_cupy",
         executable="terrain_prior_recorder.py",
@@ -472,8 +412,7 @@ def generate_launch_description():
                      "res": LaunchConfiguration("prior_res"), "judge_radius": LaunchConfiguration("judge_radius")}],
     )
 
-    # The geometry-only grid beside it, for the board's diff and reach probes
-    # (what the camera changed is the difference between the two).
+    # Geometry only: its difference to /terrain/local_grid is what the camera changed.
     terrain_grid_geom = Node(
         package="elevation_mapping_cupy",
         executable="terrain_grid_node",

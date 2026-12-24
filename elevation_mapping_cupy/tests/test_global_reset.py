@@ -24,7 +24,7 @@ class Reset(unittest.TestCase):
         cls.Node = load_cls()
 
     def node(self, dmem):
-        n = self.Node.__new__(self.Node)                    # the reset only: no node, no ROS
+        n = self.Node.__new__(self.Node)                    # no ROS node
         n.terr = np.array([[99, 0], [-1, 40]], np.int8)
         n.seen = np.array([[5.0, 6.0], [0.0, 7.0]])
         n.lseen = np.array([[5.0, np.nan], [np.nan, np.nan]])

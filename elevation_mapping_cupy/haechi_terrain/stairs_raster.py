@@ -1,18 +1,8 @@
-"""Rasterise the stairs registered at mapping time (map_stairs.yaml) into an OccupancyGrid (>= 50 = stair segment).
+"""Rasterise the stairs registered at mapping time (map_stairs.yaml). What a segment is and why walls are cut: docstring of
+scripts/stairs_prior_publisher.py.
 
-Used by scripts/stairs_prior_publisher.py (the node that publishes it for terrain_grid_node) and by terrain_map (the bake
-of the registered stairs into map_terrain). What a segment is and why walls are cut: see the node's docstring.
-
-Ramp lanes (2026-11-24) are flights too (kind 'ramp', n = 2, tread = run - 0.20: the same end formula). Two optional keys of
-a flight change its raster: lateral_margin (its own, smaller margin) and top_to (the hump top it shares with another flight).
-Files without them rasterise exactly as before.
-
-A flight registered from the walked trajectory alone (source 'trajectory') is rasterised +-traj_half (0.41 m) around the
-walked line with no margin (docs/design.md 17.4): old files carry +-0.8 m there, which covered the open side of a narrow
-flight. traj_half <= 0 restores the full registered width.
-
-flight_footprints (drop guard, docs/design.md section 7) is a separate mask on the same cells for the stairs lane; it does
-not change the raster.
+Ramp lanes are flights too (kind 'ramp', n = 2, tread = run - 0.20: the same end formula). Optional keys of a flight:
+lateral_margin (its own, smaller margin) and top_to (1-based: the flight it shares a hump top with).
 """
 import json
 import os
@@ -34,20 +24,19 @@ def s_end(f):
 
 
 def _lm(f, lateral_margin):
-    """Lateral margin of one flight: a flight may carry its own, smaller one (ramp lanes, narrow stairs: stairs_fit)."""
     return min(lateral_margin, float(f["lateral_margin"])) if "lateral_margin" in f else lateral_margin
 
 
 def _traj_strip(f, traj_half):
-    """A trajectory-only flight cut to +-traj_half around the walked line (l = 0: p0 is where the walk started) with no
-    margin; any other flight (or traj_half <= 0) as it is. A copy: the caller's flight is not changed."""
+    """A trajectory-only flight cut to +-traj_half around the walked line (l = 0), no margin (docs/design.md 17.4: its
+    registered width can cover the open side of a narrow flight); any other flight, or traj_half <= 0, as it is."""
     if traj_half <= 0.0 or f.get("source") != "trajectory":
         return f
     return dict(f, l_lo=max(f["l_lo"], -traj_half), l_hi=min(f["l_hi"], traj_half), lateral_margin=0.0)
 
 
 def wall_mask(map_yaml, X, Y, margin):
-    """True where the SLAM 2D map is occupied within `margin` (m) of the cell (X, Y)."""
+    """True where the SLAM 2D map is occupied within `margin` [m] of (X, Y)."""
     import yaml
     from PIL import Image
     from scipy import ndimage
@@ -66,10 +55,9 @@ def wall_mask(map_yaml, X, Y, margin):
 
 def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, flight_margin=0.3, lateral_margin=0.25,
               map_yaml="", wall_margin=0.15, traj_half=0.41):
-    """flight_margin: every flight footprint is extended this far along its axis at both ends. The mapping-time fit places
-    the first riser within 1.5-13 cm and the axis within 0-10 deg of the offline reference (1f bag): unextended, the riser
-    edge cells it missed stayed lethal and stopped the robot on the A-2/A-3 landing (sim, 2026-10-29).
-    traj_half: the strip of a trajectory-only flight, +-traj_half around the walked line, no margin (<= 0: off)."""
+    """(grid int8 H x W, 100 = stair segment, x0, y0 its lower-left corner [m], number of landings, cells cut as wall).
+    flight_margin extends every flight along its axis at both ends: the fit misses the first riser by up to 0.13 m, and riser
+    cells outside the raster stay lethal."""
     flights = [_traj_strip(f, traj_half) for f in flights]
     start_x = {}; end_x = {}
     groups = [[i - 1 for i in sc["flights"]] for sc in staircases] or [[i] for i in range(len(flights))]
@@ -96,7 +84,7 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
         lm = _lm(f, lateral_margin)
         grid[(s >= f["s0"] - start_x.get(k, 0.0)) & (s <= s_end(f) + end_x.get(k, 0.0)) & (l >= f["l_lo"] + lm) & (l <= f["l_hi"] - lm)] = 100
     P = np.stack([X.ravel(), Y.ravel()], 1); n_land = 0
-    land = np.zeros((H, W), bool)                          # landings: part of the staircase core (see wall cut below)
+    land = np.zeros((H, W), bool)
     for ids in groups:
         for i, j in zip(ids, ids[1:]):
             fa, fb = flights[i], flights[j]
@@ -106,15 +94,14 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
             if np.linalg.norm(bot - top) > max_landing:
                 continue
             e = [(pb + lb * fb["l_lo"] - pa) @ la, (pb + lb * fb["l_hi"] - pa) @ la]
-            ma, mb = _lm(fa, lateral_margin), _lm(fb, lateral_margin)  # the two flights' own strips (= node value w/o key)
+            ma, mb = _lm(fa, lateral_margin), _lm(fb, lateral_margin)
             lo, hi = max(fa["l_lo"] + ma, min(e) + mb), min(fa["l_hi"] - ma, max(e) - mb)
             if hi - lo < 0.5:
                 continue
             ta = (top - pa) @ la; tb = (bot - pa) @ la
             poly = [top + la * (lo - ta), top + la * (hi - ta), bot + la * (hi - tb), bot + la * (lo - tb)]
             lm = MPath(np.array(poly)).contains_points(P).reshape(H, W); grid[lm] = 100; land |= lm; n_land += 1
-    # hump tops (2026-11-24, stairs_fit.hump_tops): flight i walked up, then flight top_to walked down from the same top.
-    # The level stretch between the two crests is core like a landing: the 2D map draws an occupied line across it.
+    # hump tops (stairs_fit.hump_tops): the level stretch between two crests is core like a landing
     for i, f in enumerate(flights):
         j = f.get("top_to")
         if not j or not 1 <= j <= len(flights) or j - 1 == i:
@@ -125,12 +112,12 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
         ta = pa + axa * s_end(f); tb = pb + axb * s_end(g); ma, mb = _lm(f, lateral_margin), _lm(g, lateral_margin)
         ea = [ta + la * (f["l_lo"] + ma), ta + la * (f["l_hi"] - ma)]
         eb = [tb + lb * (g["l_lo"] + mb), tb + lb * (g["l_hi"] - mb)]
-        if la @ lb > 0:                                    # hump_tops pairs opposite faces (lat = rot90(axis): lb ~ -la), so
-            eb = eb[::-1]                                  # ea0 ea1 eb0 eb1 is already simple; reverse only for same-sense lats
+        if la @ lb > 0:                                    # same-sense lats: reversed, or the polygon crosses itself
+            eb = eb[::-1]
         lm = MPath(np.array([ea[0], ea[1], eb[0], eb[1]])).contains_points(P).reshape(H, W); grid[lm] = 100; land |= lm; n_land += 1
     n_wall = 0
     if map_yaml and os.path.isfile(map_yaml):
-        core = land.copy()                                 # flights + landings: the 2D map draws risers/landing edges occupied there
+        core = land.copy()                                 # never cut: the 2D map draws risers and landing edges as occupied
         for f in flights:
             p0, ax, lat = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
             s = (X - p0[0]) * ax[0] + (Y - p0[1]) * ax[1]; l = (X - p0[0]) * lat[0] + (Y - p0[1]) * lat[1]
@@ -141,25 +128,16 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
 
 
 def flight_footprints(flights, x0, y0, shape, res, flight_margin=0.3, inset=0.0, foot_margin=None, traj_half=0.41):
-    """Stairs lane of the drop guard (docs/design.md sections 7 and 16): bool H x W on the grid (x0, y0 lower-left corner
-    [m], shape (H, W), res [m]; the same cell centres as rasterise), True where s0 - foot_margin <= s <= s_end +
-    flight_margin and l_lo + inset <= l <= l_hi - inset of any flight.
-
-    Inside it terrain_grid_node ignores live drops: seen from above a registered flight reads as one (treads behind the
-    nose from afar, in the lidars' blind zone from close by).
-      - Laterally it is the fitted width less `inset`, the allowance for the fit's error (a voxel or two). The band of a
-        flight's open side lies from 0.05 m inside the real edge to 0.40 m beyond it (drop_filter band_up / band_down), so
-        a lane that overshoots the edge by e still leaves 0.40 - e of lethal band: the side stays guarded while the width
-        is not overestimated by much. The lane is NOT the prior's narrower strip (lateral_margin): seen from the top the
-        whole width of the flight reads as a drop, and with the strips beside the lane lethal a narrow flight could not
-        be entered from above (Isaac runs 2026-12-10: 1.2 m wide stairs, descent aborted).
-      - A flight registered from the walked trajectory alone (source 'trajectory': +-0.8 m around the walked line,
-        whatever the stairs) gets traj_half around that line at most (0.41 m = half of stairs_fit's strip_min, the
-        narrowest strip the robot fits in): its real width is unknown, and with the full +-0.8 m the open side of a
-        narrow flight lay inside the lane, unguarded (Isaac run open09t: fell off the side).
-      - foot_margin (default flight_margin) is longer than flight_margin: the band of the drop down a flight reaches
-        onto the floor past its foot (s0 is the lower end, the axis points uphill), not past its top.
-    It has no end_margin, landings or hump tops either: a drop there is a real drop."""
+    """Stairs lane of the drop guard (docs/design.md sections 7 and 16): bool H x W on the grid (x0, y0 lower-left corner [m],
+    shape (H, W), res [m]). Inside it terrain_grid_node ignores live drops: from above a registered flight reads as one.
+      - Width: the fitted one less `inset`, NOT the prior's narrower strip (lateral_margin), or a narrow flight could not be
+        entered from above. The lethal band of an open side reaches 0.40 m beyond the real edge (drop_filter band_down): a
+        lane that overshoots the edge by e leaves 0.40 - e of it.
+      - A trajectory-only flight gets at most traj_half around the walked line (0.41 m = half of stairs_fit's strip_min):
+        its real width is unknown, and a wider lane would leave an open side unguarded.
+      - foot_margin (None = flight_margin) may be longer: the band of the drop down a flight reaches onto the floor past its
+        foot (s0 is the lower end), not past its top.
+    Deliberately without end_margin, landings and hump tops: a drop there is a real drop."""
     H, W = shape
     yy, xx = np.mgrid[0:H, 0:W]
     X = x0 + (xx + 0.5) * res; Y = y0 + (yy + 0.5) * res
@@ -177,22 +155,14 @@ def flight_footprints(flights, x0, y0, shape, res, flight_margin=0.3, inset=0.0,
 
 
 def flight_skirt(flights, x0, y0, shape, res, width, cost=89, gap=0.15, foot=0.5, edge_clear=0.41, core=0.10, occupied=None):
-    """Routing rule of the GLOBAL grid (docs/design.md section 16.4): a registered flight is entered and left through its
-    two ends, along its line. int8 H x W, 0 = nothing, for every flight from `foot` below the foot line to the head line:
-      - skirt: on both sides a strip `width` wide at `cost`, starting `gap` outside the registered width. The planner pays
-        for crossing it and goes round by the foot or the head instead of cutting across the flight's side to a goal
-        beside it.
-      - edge clearance: between the strips the cost is 0 wherever the body (half width 0.31) keeps 0.10 m from the edge,
-        i.e. within half width - `edge_clear` of the centre line (at least `core`), and rises linearly to `cost` at the
-        strip. The route need not keep to the centre of a wide flight, only off its edges. Without it the route to a goal
-        beside the stairs runs diagonally down the flight to the corner of the strip (Isaac rand13: 0.46 m off the centre
-        at the foot of a flight 0.58 m half wide, the body over the edge). A flight registered from the walked trajectory
-        alone (source 'trajectory', width unknown) gets `core` around the walked line.
-    It is a rule for the route, not a guard: it is used in the global grid only, the strips sit OUTSIDE the flight, and it
-    needs the flight's line and ends only, which come from the walked trajectory; nobody has to have looked at the side,
-    and whether the side is open, railed or walled does not matter (the live drop guard and the scan stay the protection).
+    """Routing rule of the GLOBAL grid (docs/design.md section 16.4), not a guard: a registered flight is entered and left
+    through its two ends. int8 H x W, 0 = nothing, lengths in m, from `foot` below the foot line to the head line:
+      - skirt: on both sides a strip `width` wide at `cost`, starting `gap` outside the registered width.
+      - edge clearance: 0 within half width - `edge_clear` (body half width 0.31 + 0.10) of the centre line, at least `core`,
+        rising linearly to `cost` at the strip; else the route runs diagonally down the flight with the body over the edge.
+        A trajectory-only flight (width unknown) gets `core`.
     `occupied` (bool H x W, the walls of the nav map): a strip stops at the first wall seen from the flight, so a corridor
-    behind the wall beside a staircase is not charged."""
+    behind it is not charged."""
     H, W = shape
     yy, xx = np.mgrid[0:H, 0:W]
     X = x0 + (xx + 0.5) * res; Y = y0 + (yy + 0.5) * res
@@ -211,7 +181,7 @@ def flight_skirt(flights, x0, y0, shape, res, width, cost=89, gap=0.15, foot=0.5
             m = along & (d > gap) & (d <= gap + width)
             if occupied is not None and m.any():
                 ii, jj = np.nonzero(m); dd = d[ii, jj]; hit = np.zeros(len(ii), bool)
-                for back in np.arange(0.0, gap + width + res, res):      # walk from the cell back to the edge
+                for back in np.arange(0.0, gap + width + res, res):      # from the cell back to the edge
                     bx = X[ii, jj] - sign * lat[0] * back; by = Y[ii, jj] - sign * lat[1] * back
                     bi = np.clip(((by - y0) / res).astype(int), 0, H - 1); bj = np.clip(((bx - x0) / res).astype(int), 0, W - 1)
                     hit |= (back <= dd) & occupied[bi, bj]

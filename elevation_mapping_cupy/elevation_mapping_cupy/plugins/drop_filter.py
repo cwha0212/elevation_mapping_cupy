@@ -1,49 +1,18 @@
+# Drop guard (docs/design.md section 3): edges of the surface the robot stands on that fall >= min_drop.
 #
-# Drop guard, part A (docs/design.md section 3): edges of the surface the robot stands on that fall >= min_drop.
+# The floor beyond such an edge is lidar shadow: unknown, hence free for the local costmap. A walk from each edge cell in
+# 8 directions across the shadow looks for proof:
+#   known low    a cell >= min_drop lower, measured recently, beyond the shadow the edge itself casts (consistency)
+#   upper bound  the lowest ray that crossed an unknown cell passed above the real surface: edge - bound >= min_drop
+#                proves the drop without the floor being seen
+# The band is anchored edge_gap (more for a far edge) before the first cell proven lower, not on the walk's start: the
+# ground around the robot is a blind zone, and a band over it would seal the robot in.
+# Limit: an edge inside the blind zone that was never seen is not detected. Operating rule: no start / relocalisation
+# within 1 m of a drop.
 #
-# Beyond a downward edge the floor lies in the lidar's shadow. Those cells are unknown, the step filter (which needs both
-# sides observed) never spans them, and unknown is free for the local costmap. Two things still prove the drop, found by
-# walking from each edge cell in 8 directions across the shadow:
-#   known low    a measured cell >= min_drop lower, measured recently (time layer <= low_max_age, so a stale map left
-#                behind by a z jump is not evidence) and lying beyond the shadow the edge itself casts (consistency)
-#   upper bound  a shadow cell's upper bound is the lowest ray that crossed it, and a ray that crossed it passed above
-#                the real surface. edge - bound >= min_drop therefore proves the drop without the floor ever being seen,
-#                from about 0.41 x (edge range) past the edge, early enough for a 1.2 m drop. The bound is a lower limit
-#                of the drop, so a single step under min_drop is never reported from it.
-# Only edges of the surface the robot can walk onto count: cells at the level of the ground under the robot
-# (|h| <= level_band, h = elevation + sensor_height) and, with reach_height > 0, the cells that surface continues into
-# without a step (a ramp, the platform at its top: see drop_reach). An edge off the robot's level is judged more
-# narrowly, because the sensor does not look down on it as it does on its own ground: unseen cells behind it count as
-# shadow only over the distance a ray grazing it needs to come down (not at all beyond edge_gap when the sensor is less
-# than 0.20 m above it), and the band is the rim itself, not the ground beyond it, which is as a rule the floor the
-# robot stands on. The full band comes once the robot is on that surface. The shadow behind a planter or a low wall has its
-# high end on a surface the robot's ground does not continue into, and the top of a thin low wall fails the back_step
-# test (the surface must continue behind the edge at the edge's height). The walk steps over cells hanging on the cliff
-# face (a riser smeared into a cell) and stops on walkable ground or on a higher surface.
-#
-# The drop is written over a band: band_up onto the surface the robot stands on, band_down out over the edge, so that
-# terrain_grid_node has room to keep the footprint off the edge. The band sits where the drop is, which is not always
-# where the walk started: the ground around the robot is a blind zone of the lidars, so a walk can start on the last
-# cell seen (or on the body prior under the robot) and cross a metre of unseen floor before a bound proves the drop.
-# The surface provably ends at the first cell of the walk that lies below it (a bound or a cliff-face cell face_min
-# lower), so the band is anchored a gap before that cell, or on the starting cell when that is nearer (Isaac run
-# 2026-12-10: anchored on the start, the band sealed the robot in on the middle of a 2.5 m wide platform). The gap is
-# edge_gap, or more for a far edge: the bound of a ray grazing an edge at range x reaches face_min below the surface
-# only face_min * x / sensor height past it. Such a band runs from band_up before the anchor to band_down past that
-# first lower cell, so it reaches as far over the edge as a band that starts on the edge cell.
-# What this cannot do: an edge inside the blind zone that was never seen (the robot switched on, or its map cleared,
-# beside a drop) has no cell proving it, and its band lies beyond it. Operating rule: no start / relocalisation within
-# 1 m of a drop.
-#
-# Output (float32, cell_n x cell_n):
-#   drop height [m], > 0   on band cells
-#   0.0                    on a cell re-observed level: measured >= release_min_samples times, every cell within
-#                          release_radius known and within release_step of it. Release evidence for the drop memory,
-#                          with no height gate, so a tread or the lower floor seen from close by releases too.
-#   NaN                    everywhere else (unknown, or not judged)
-# Read by terrain_grid_node only. Never add it to drivability_filter.layers: mixed into drivability a drop is one more
-# lethal cell, which clearBody erases next to the robot and the global memory cannot tell from a wall (Run B).
-#
+# Output: > 0 drop height [m] on band cells; 0.0 re-observed level (release evidence for the drop memory, no height gate);
+# NaN no information. Never add it to drivability_filter.layers: as one more lethal cell clearBody erases it next to the
+# robot and the global memory cannot tell it from a wall.
 import math
 
 import cupy as cp
@@ -51,11 +20,10 @@ import numpy as np
 
 from elevation_mapping_cupy.plugins.plugin_manager import PluginBase
 
-# Core layers the kernels read, in the order they take the layer offsets.
+# in the order the kernels take the layer offsets
 _INPUT_LAYERS = ("elevation", "is_valid", "time", "upper_bound", "is_upper_bound", "sample_count")
 
-# Heights are float32: the difference of two stored heights is off by ~1e-7 m, so a drop built as exactly min_drop can
-# read 0.29999995. Every detection threshold gets this much slack in the direction of detecting; the release test none.
+# [m] float32 slack of every detection threshold, toward detecting; the release test gets none
 _TOL = 1e-5
 
 _COMMON = r"""
@@ -68,13 +36,9 @@ __device__ __forceinline__ bool drop_inside(const int r, const int c, const int 
 
 _REACH_PREAMBLE = _COMMON + r"""
 // One relaxation step of the reachable set (1.0 = a cell at the robot's level, 0.75 = a cell that level continues
-// into, 0 = neither): a cell joins when it may (ok: measured, within reach_height of the robot's
-// ground, not judged undrivable) and a cell of the set within two cells of it lies no more than slope * distance + tol
-// higher or lower. Two cells, because a slope seen at a grazing angle is measured with holes. A riser or a wall is a
-// step of more than that between neighbours, so the set stops at it.
-// Why (Isaac runs 2026-12-11): with edges taken at the robot's own level only, the sides of a ramp became drops one
-// metre at a time as the robot climbed. The band appeared beside or right in front of a robot already walking along
-// the rim (the planners had no reason to keep off it), and Nav2 gave up there.
+// into, 0 = neither): an ok cell joins when a cell of the set within two cells of it lies no more than
+// slope * distance + tol higher or lower. Two cells, because a slope seen at a grazing angle is measured with holes.
+// With edges taken at the robot's own level only, the sides of a ramp become drops as the robot climbs.
 template <typename M, typename S, typename K>
 __device__ float drop_reach(const ptrdiff_t i, M& m, S& src, K& ok, const int n, const int o_e,
                             const float slope, const float tol, const float res) {
@@ -105,9 +69,8 @@ __device__ __forceinline__ int drop_dir_r(const int k) { return (k >= 1 && k <= 
 __device__ __forceinline__ int drop_dir_c(const int k) { return (k <= 1 || k == 7) - (k >= 3 && k <= 5); }
 
 // A floor cell can be the far side of a real drop only beyond the shadow the edge casts, L = xe * dz / se for a sensor
-// se above the edge at range xe. A low cell well inside that shadow was measured from somewhere else (a stale height,
-// another floor). Within min_range of the map centre the test is skipped: there the lidars themselves sit far off the
-// centre relative to the range (the front one well ahead and lower), so a shadow worked out from the centre means little.
+// se above the edge at range xe; a low cell well inside it was measured from somewhere else. Skipped within min_range
+// of the map centre: the lidars sit too far off the centre for a shadow worked out from it.
 __device__ __forceinline__ bool drop_consistent(const float xe, const float se, const float delta, const float dz,
                                                 const float consistency, const float min_range) {
     if (xe < min_range) { return true; }
@@ -115,21 +78,14 @@ __device__ __forceinline__ bool drop_consistent(const float xe, const float se, 
     return delta >= consistency * xe * dz / se;
 }
 
-// Evidence far from the robot is checked against the map. The measurement behind a lower cell, or behind the upper
-// bound of a shadow cell, is a ray from the sensor (on the map centre) down to that cell, and a ray cannot pass through
-// ground: a measured cell on the way that stands more than ray_clearance above the ray contradicts the evidence, which
-// is then ignored. A real drop passes, because the ray that reaches the floor or bounds the shadow grazes the edge and
-// has only shadow under it afterwards.
-// Why (Isaac runs 2026-12-10): with the body rocking at the foot of a flight, floor returns 3-6 m away landed
-// 0.3-0.6 m low (4-7 deg of attitude error). Their rays erase the floor cells they cross (visibility cleanup) and leave
-// bounds below the floor, and a ray through a seam of the ground does the same along a line. Each such cell proved a
-// "drop" next to the floor cells around it: up to 5 500 band cells on flat floor for 2 s, 14 m^2 of it remembered.
-// Only evidence at ray_min_range or more from the sensor is tested. Nearer, the same attitude error is a small height
-// (range x error, under min_drop), and evidence there is often older than the robot's last metres: the floor beside a
-// flight seen from its top step lies in the platform's shadow once the robot stands on the platform, and the ray from
-// where it stands now would wrongly contradict it (measured on the same runs: without the range limit 13-20 % of the
-// band at real edges was lost, with it none). Cells within min_range of the centre never count as blockers, for the
-// reason given at drop_consistent.
+// Evidence far from the robot is checked against the map: the ray from the sensor (on the map centre) to a lower
+// cell, or to the upper bound of a shadow cell, cannot pass through ground. A measured cell standing more than
+// ray_clearance above the ray contradicts the evidence, which is then ignored; a real drop passes, its ray grazes the
+// edge. Without it floor returns that land low under attitude error (4-7 deg at the foot of a flight) prove drops on
+// flat floor.
+// Only evidence at ray_min_range or more is tested: nearer, that error stays under min_drop, and evidence there is
+// often older than the robot's last metres (the floor beside a flight, seen from its top, lies in the platform's shadow
+// once the robot stands on the platform). Cells within min_range of the centre never block, as in drop_consistent.
 template <typename M>
 __device__ bool drop_ray_clear(M& m, const int n, const int o_e, const int o_v, const int rq, const int cq,
                                const float eq, const float res, const float min_range, const float ray_clearance,
@@ -167,8 +123,7 @@ __device__ void drop_band(
         const int up_axis, const int up_diag, const int down_axis, const int down_diag,
         const int gap_axis, const int gap_diag) {
     const int e = (int)i;
-    // an edge is a well-measured cell of the surface the robot can walk onto (reach: its own level, and what that
-    // level continues into)
+    // an edge is a well-measured cell of the surface the robot can walk onto
     if (!(reach[e] > 0.5f) || !(m[o_v + e] > 0.5f) || !(m[o_s + e] >= edge_min_samples)) { return; }
     const bool level = reach[e] > 0.9f;
     const float ze = m[o_e + e];
@@ -199,14 +154,10 @@ __device__ void drop_band(
         const float step = diag ? res * 1.41421356f : res;
         const int run = diag ? run_diag : run_axis;
         const int near_gap = diag ? gap_diag : gap_axis;
-        // How far the walk may go over cells nothing proves lower. For an edge at the robot's level that is the whole
-        // run: the sensor looks down on it from sensor_height and what it cannot see behind it is shadow. An edge
-        // above or below that level is another matter: seen from below, the top of a platform is unknown without
-        // being a void, and with the sensor barely above the edge (se small) the ray over it comes down so slowly
-        // that "unseen so far" covers metres. There the walk stops after the grazing distance of the edge itself,
-        // at most 3 x edge_gap, and after edge_gap alone when the sensor is less than 0.20 m above the edge.
-        // Why (Isaac run open09, 2026-12-11): from the foot of a flight the rim of the platform 0.85 m up (above the
-        // sensor) threw 2.5 m bands across the unseen platform and over the top of the flight, which closed it.
+        // How far the walk may go over cells nothing proves lower. An edge at the robot's level: the whole run, what
+        // the sensor cannot see behind it is shadow. Off that level unseen is not a void (a platform top seen from
+        // below), so the walk stops after the edge's grazing distance, at most 3 x edge_gap, and after edge_gap alone
+        // with the sensor less than 0.20 m above the edge. Else a rim above the sensor throws bands over the platform.
         int free_run = run;
         if (!level) {
             free_run = near_gap;
@@ -226,9 +177,8 @@ __device__ void drop_band(
             if (m[o_v + q] > 0.5f) {
                 const float dz = ze - m[o_e + q];
                 if (dz >= min_drop) {
-                    // the first cell that low decides, evidence or not. The shadow test is for a floor seen over
-                    // the edge. An edge above or below the robot's level (the rim of a ramp ahead) can have its
-                    // floor on the sensor's own side, seen directly: nearer than the edge, it needs no shadow.
+                    // the first cell that low decides, evidence or not. A floor on the sensor's own side of an edge
+                    // off the robot's level is seen directly and needs no shadow test.
                     const float qr = fr + (float)(j * dr);
                     const float qc = fc + (float)(j * dc);
                     const bool direct = !level && res * sqrtf(qr * qr + qc * qc) < xe;
@@ -304,15 +254,12 @@ __device__ void drop_band(
                 atomicMax((int*)&band[q], bits);
             }
         }
-        // unseen floor between the edge cell and the drop: the band starts band_up before the anchor, on cells of the
-        // walk (all unknown, or the walk would have stopped), never behind the edge cell
+        // unseen floor between the edge cell and the drop: the band starts band_up before the anchor, never behind the
+        // edge cell
         const int first = a == 0 ? 1 : (a - n_up > 1 ? a - n_up : 1);
-        // down: out over the edge while the cells are unknown or below it, band_down past the first lower cell (with
-        // unseen floor between the edge cell and that cell the band is that much longer)
-        // Off the robot's level the band is the rim alone, up to the anchor: what lies beyond a rim seen from below
-        // or from the side is as a rule the floor the robot stands on or will walk on (the foot of a ramp's flank, of
-        // a platform), measured or still in the rim's shadow, and must stay free. The rim is line enough for the
-        // planners; the full band comes when the robot is on that surface and the edge at its level.
+        // down: out over the edge while the cells are unknown or below it, band_down past the first lower cell.
+        // Off the robot's level the band is the rim alone, up to the anchor: what lies beyond a rim seen from below or
+        // from the side is as a rule floor the robot will walk on and must stay free.
         const int last = level ? lower[k] - 1 + n_down : a;   // level: >= n_down, lower[k] >= 1
         for (int s = first; s <= last; ++s) {
             const int rc = r + s * dr;
@@ -397,17 +344,17 @@ _OUT_KERNEL = cp.ElementwiseKernel(
 
 
 def _floor_cells(length: float, step: float) -> int:
-    """Whole steps that fit in length (2.5 m / 0.05 m is 50, not 49 from float rounding)."""
+    """2.5 m / 0.05 m is 50, not 49 from float rounding."""
     return int(math.floor(length / step + 1e-6))
 
 
 def _ceil_cells(length: float, step: float) -> int:
-    """Steps needed to cover length (0.40 m / 0.05 m is 8, not 9 from float rounding)."""
+    """0.40 m / 0.05 m is 8, not 9 from float rounding."""
     return int(math.ceil(length / step - 1e-6))
 
 
 def _round_cells(length: float, step: float) -> int:
-    """Nearest step count, halves up (Python's round() would send 0.5 to 0)."""
+    """Halves up (Python's round() would send 0.5 to 0)."""
     return int(math.floor(length / step + 0.5))
 
 
@@ -423,58 +370,16 @@ def _as_bool(value, name: str) -> bool:
 
 
 class DropFilter(PluginBase):
-    """Drop height [m] on the band at a drop edge, 0.0 on cells re-observed level, NaN elsewhere.
+    """Drop layer; rule and output values in the module header, parameters in config/setups/haechi/plugin_config.yaml.
 
-    Output semantics (float32, cell_n x cell_n): > 0 is the height [m] of the drop the band cell belongs to (the largest
-    one when bands overlap); 0.0 is release evidence (cell measured >= release_min_samples times, its release_radius
-    square known and within release_step); NaN is no information. See the module header for the rule.
-
-    Args:
-        cell_n (int): map width/height in cells (injected by the manager).
-        resolution (float): cell size [m] (injected by the manager).
-        min_drop (float): height an edge must fall to be a drop [m].
-        level_band (float): an edge lies within this of the ground under the robot [m], or on what that ground
-            continues into (reach_*).
-        reach_height (float): the surface the robot stands on is followed up and down slopes to cells within this of
-            the ground under the robot [m], and their edges count too (0 = edges at the robot's level only). Such an
-            edge gets the rim as its band (the edge cell and band_up), nothing beyond it; a flight of stairs is followed
-            as well where the map has smeared its risers.
-        reach_slope (float): steepest rise or fall the surface is followed over, as a tangent (0.45 = 24 deg).
-        reach_tol (float): height noise allowed on top of that between two cells [m]; a riser is more than
-            reach_slope * 0.10 + reach_tol.
-        reach_dist (float): how far the surface is followed from a cell at the robot's level [m].
-        reach_range (float): the surface is followed only this close to the sensor [m]. Farther out the map's own
-            height errors (attitude error x range: 0.3-0.6 m at 5 m) are as large as min_drop, on ground the robot is
-            not level with there is no sensor_height to judge them by, and floor 4-5 m away was banded (Isaac run
-            open09, 2026-12-11). Edges at the robot's level count at any range, as before.
-        reach_min_drivability (float): cells the mapper's drivability layer scores below this are not followed over
-            (rough ground, vegetation); cells it has not judged are. Ignored when the layer is missing.
-        drivability_layer (str): name of that plugin layer.
-        sensor_height (float): map origin (lidar_frame) above the ground the robot stands on [m]; must match the
-            robot profile's sensor_height.
-        max_run (float): longest walk from an edge across the shadow [m].
-        band_up (float): band onto the surface behind the edge [m] (at least one cell).
-        band_down (float): band out over the edge [m]; must cover footprint front extension + ring + one cell.
-        edge_gap (float): with unseen floor between the edge cell and the first cell proven below the surface, the
-            band is anchored at least this far before that cell [m]; farther for a far edge (the bound of a ray grazing
-            an edge at range x reaches face_min below it after face_min * x / sensor height). Must be below band_down.
-        edge_min_samples (int): clouds an edge cell needs (sample_count).
-        release_min_samples (int): clouds a cell needs to give release evidence.
-        back_step (float): largest height difference from the edge to the cell two steps behind it [m].
-        face_min (float): a cell this much below the edge may hang on the cliff face [m].
-        face_slope (float): ... if it is also below the line of this slope from the edge (tan 60 deg = 1.73).
-        low_max_age (float): a lower cell counts only if measured within this many seconds (time layer).
-        use_upper_bound (bool): let the upper bound of a shadow cell prove the drop.
-        consistency (float): fraction of the edge's own shadow length a lower cell must lie beyond.
-        consistency_min_range (float): edges closer to the sensor than this skip the consistency test [m]; the ray
-            test below starts at this range from the sensor.
-        ray_clearance (float): evidence (a lower cell or a bound) is ignored when a measured cell on the ray from the
-            sensor to it stands more than this above the ray [m]. Large enough for the lidars' offsets from the map
-            centre and for the height noise of an edge cell; must be below min_drop.
-        ray_min_range (float): only evidence at least this far from the sensor gets the ray test [m] (nearer evidence
-            may have been measured from where the robot stood a moment ago).
-        release_radius (float): half width of the square that must be known and level for release [m].
-        release_step (float): largest height difference inside that square [m]; must be below min_drop.
+    Not said there:
+        reach_height: an edge off the robot's level gets only its rim as band (edge cell and band_up), nothing beyond.
+        reach_range: edges at the robot's own level count at any range.
+        reach_min_drivability: cells not judged yet are followed; ignored when the drivability layer is missing.
+        band_up: at least one cell.
+        consistency_min_range: also the range from the sensor at which the ray test starts looking for blockers.
+        ray_clearance: must cover the lidars' offsets from the map centre and the height noise of an edge cell.
+        ray_min_range: nearer evidence may have been measured from where the robot stood a moment ago.
     """
 
     def __init__(
@@ -552,7 +457,6 @@ class DropFilter(PluginBase):
         gap = (_ceil_cells(self.edge_gap, res), _ceil_cells(self.edge_gap, diag))
         f32, i32 = np.float32, np.int32
         self._n = i32(self.cell_n)
-        # kernel scalars, fixed for the life of the plugin; thresholds carry the _TOL slack toward detecting
         self._band_args = (
             f32(res), f32(self.min_drop - _TOL),
             f32(self.back_step + _TOL), f32(self.face_min - _TOL), f32(self.face_slope),
@@ -567,15 +471,13 @@ class DropFilter(PluginBase):
         # the surface is followed two cells per relaxation step
         self._reach_steps = _ceil_cells(self.reach_dist, 2.0 * res) if self.reach_height > 0.0 else 0
         self._reach_args = (f32(self.reach_slope), f32(self.reach_tol), f32(res))
-        # cells within reach_range of the sensor (the map centre, index (n - 1) / 2)
+        # the sensor is at the map centre, index (n - 1) / 2
         k = (cp.arange(self.cell_n, dtype=cp.float32) - cp.float32(0.5 * (self.cell_n - 1))) * cp.float32(res)
         self._reach_near = (k[:, None] ** 2 + k[None, :] ** 2) <= cp.float32(self.reach_range) ** 2
-        # the band K1+K2 scatter into, reused every evaluation
         self._band = cp.zeros((self.cell_n, self.cell_n), dtype=cp.float32)
 
     def _validate(self):
-        """Raise ValueError on a configuration that cannot work: the mapper must die at start-up where it is seen,
-        not run with a guard that is silently weaker than configured."""
+        """Raises ValueError: the mapper must die at start-up, not run with a guard silently weaker than configured."""
         for name in ("min_drop", "level_band", "sensor_height", "max_run", "band_down", "ray_clearance"):
             value = getattr(self, name)
             if not value > 0.0:
@@ -584,7 +486,7 @@ class DropFilter(PluginBase):
             raise ValueError(
                 f"drop_filter: release_step ({self.release_step}) must be below min_drop ({self.min_drop}), "
                 "or a drop edge could be released as level ground")
-        # a negative value here would switch part of the detector off (no edges, no walk, no fresh cells)
+        # a negative value here would switch part of the detector off
         for name in ("band_up", "edge_gap", "back_step", "face_min", "face_slope", "low_max_age", "consistency",
                      "consistency_min_range", "ray_min_range", "release_radius", "release_step", "edge_min_samples",
                      "release_min_samples", "reach_height", "reach_slope", "reach_tol", "reach_dist", "reach_range"):
@@ -602,7 +504,7 @@ class DropFilter(PluginBase):
                 raise ValueError(
                     f"drop_filter: reach_height ({self.reach_height}) must be 0 (off) or at least level_band "
                     f"({self.level_band})")
-            # the surface must not be followed down a drop: two cells apart at most, a fall of min_drop must not pass
+            # reach joins cells up to two apart (diagonal): a fall of min_drop between them must not pass
             if not self.reach_slope * 2.0 * math.sqrt(2.0) * self.resolution + self.reach_tol < self.min_drop:
                 raise ValueError(
                     f"drop_filter: reach_slope ({self.reach_slope}) and reach_tol ({self.reach_tol}) would follow the "
@@ -615,7 +517,7 @@ class DropFilter(PluginBase):
             raise ValueError(f"drop_filter: bad grid, {self.cell_n} cells at {self.resolution} m")
 
     def _layer_offsets(self, layer_names):
-        """Offsets of the input layers in the flattened map stack, found by name, not by position."""
+        """Offsets into the flattened map stack; ValueError when a layer is missing."""
         offsets = []
         for name in _INPUT_LAYERS:
             try:
@@ -627,8 +529,7 @@ class DropFilter(PluginBase):
         return offsets
 
     def _reach(self, m, o_e, o_v, plugin_layers, plugin_layer_names):
-        """1.0 on the cells whose edges count: measured cells at the level of the ground under the robot, and with
-        reach_height > 0 the cells that level continues into (see drop_reach)."""
+        """Cells whose edges count: 1.0 at the robot's ground level, 0.75 where that level continues (drop_reach), else 0."""
         n = self.cell_n
         e = m[int(o_e) // (n * n)]
         valid = m[int(o_v) // (n * n)] > 0.5
@@ -658,13 +559,11 @@ class DropFilter(PluginBase):
         *args,
         **kwargs,
     ) -> cp.ndarray:
-        """Drop layer of the current map. The rotation the manager passes arrives in *args and is not needed: the
-        walk runs in all 8 directions."""
         n = self.cell_n
         if elevation_map.ndim != 3 or tuple(elevation_map.shape[1:]) != (n, n):
             raise ValueError(f"drop_filter: map of shape {elevation_map.shape}, expected (layers, {n}, {n})")
         o_e, o_v, o_t, o_u, o_b, o_s = self._layer_offsets(layer_names)
-        # the mapper's stack is already contiguous float32, so this is the same array, not a copy
+        # no copy: the mapper's stack is already contiguous float32
         m = cp.ascontiguousarray(elevation_map, dtype=cp.float32)
 
         reach = self._reach(m, o_e, o_v, plugin_layers, plugin_layer_names)

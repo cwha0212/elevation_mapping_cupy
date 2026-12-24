@@ -25,8 +25,7 @@ def main():
                     help="the record is a temporary file: remove it once map_stairs.yaml/png are written (kept on failure)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    # stairs_fit.log is written here, next to map_stairs.yaml, by every run (recorder-started or offline), so the log
-    # always belongs to the yaml beside it
+    # written here by every run, not by the caller, so the log always belongs to the yaml beside it
     logf = open(os.path.join(a.out, "stairs_fit.log"), "w")
 
     def log(*m):
@@ -46,12 +45,12 @@ def main():
     log("registered %d flights in %d staircases (walked %d; not registered: %d ramp, %d too little data) -> %s (%.1f s)%s" % (
         len(fits), len(scs), info.get("flights_walked", 0), info.get("not_registered_ramp", 0), info.get("not_registered_no_data", 0), a.out, time.time() - t0,
         " [%d of them ramp lanes (%d gentle), %d hump tops]" % (info["ramps"], info.get("gentle", 0), info.get("tops", 0)) if "ramps" in info else ""))
-    # the mapping bake (terrain_prior_recorder -> map_terrain.*) ran before this fit: redo it with the stairs in
+    # terrain_prior_recorder's bake ran before this fit: redo it with the stairs in
     map_yaml = os.path.join(a.out, "map.yaml"); prior_yaml = os.path.join(a.out, "map_terrain_prior.yaml")
     if fits and os.path.isfile(map_yaml) and os.path.isfile(prior_yaml):
         merge_terrain_map(map_yaml, prior_yaml, os.path.join(a.out, "map_terrain"), stairs_yaml=os.path.join(a.out, "map_stairs.yaml"), log=log)
         log("map_terrain.png/yaml rebuilt with the registered stairs")
-    # the mapping path stays beside the map (small): terrain_map's swath rule reads it on a later re-merge
+    # stays beside the map: terrain_map's swath rule reads it on a later re-merge
     np.savez_compressed(os.path.join(a.out, "mapping_path.npz"), t=d["t"].astype(np.float32), t0=d["t0"], lidar=d["lidar"].astype(np.float32),
                         sensor_height=d["sensor_height"])
     if a.delete_record:

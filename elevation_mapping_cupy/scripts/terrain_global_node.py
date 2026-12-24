@@ -1,63 +1,41 @@
 #!/usr/bin/env python3
 """Accumulate the rolling terrain grid into a global map for Nav2's GLOBAL costmap.
 
-The elevation map is a 10 m window around the robot, so handing /terrain/local_grid to the global costmap would
-forget everything the robot has passed. This node keeps a last-write memory of the terrain grid on the SAME
-geometry as the Nav2 map (origin, resolution, size of /map from map_server), merges it with /map (max of the two
-costs, so a static obstacle in the loaded map survives and the terrain adds what it judged) and publishes it
-transient-local as /terrain/global_grid. The global costmap's static_layer reads that instead of /map; the
-robot's map_server / load_map flow stays as it is (every new /map re-seeds the merge).
+The elevation map is only a 10 m window around the robot. This node remembers the terrain grid on the geometry of /map,
+merges it with /map and publishes it transient-local; the global costmap's static_layer reads that instead of /map.
 
 Parameters
-  input_topic   /terrain/local_grid          output_topic  /terrain/global_grid
-  map_topic     /map (map_server, transient local; its geometry defines the global grid)
-  mode          'last' (last judgement wins, default) | 'max' (never forgets a lethal cell)
-  merge         'override' (default): a cell the terrain has judged REPLACES the /map value, so a dirty prior map
-                (people, noise, moved objects baked into the SLAM pgm) is cleaned as the robot re-observes it and a
-                static obstacle the terrain never saw stays; 'max': old behaviour, /map lethal is permanent
-  rate_hz       1.0   publish rate (full-map message; keep low)            unknown_as    -1 keeps -1; set 0 to publish unknown as free
-  forget_s      0.0   > 0: a terrain cell not re-seen for this long falls back to the /map value
-  lethal_forget_s 0.0 > 0: a cell last written from lethal evidence (lethal_as, or the 89 of a lone lethal speck) that has
-                      not been judged lethal again for this long falls back to prior > /map, as if never judged; 0 = never
-                      (haechi.launch.py: terrain_lethal_forget_s, 30 s). Why (1F bag replay 2026-12-13): a person standing
-                      at the foot of a flight while the robot climbed it was judged lethal from 3-5 m; when the person left,
-                      the robot was on the upper floor, the cells were never inside judge_radius again and stayed lethal for
-                      the rest of the run, like every person walking beside the robot (1.4 %% / 3.7 %% of the driven path
-                      cells on the 1F / rooftop bags). Only the global grid forgets: the local costmap's live terrain and
-                      /scan are not changed, and cells the drop memory has confirmed (log mode included) are never forgotten,
-                      nor (with stairs_map) the cells of a registered flight and lethal_forget_keep_m (1.0 m) around it: its
-                      side edges stay where they were judged (safety review 2026-12-13). Lethal written before the clock
-                      runs (sim time 0 before /clock) has no clock and is kept. Not in mode 'max'.
-  judge_radius  4.0   only terrain cells within this distance (m) of the window centre (= the robot) are believed;
-                      farther cells are sparse grazing-angle LiDAR returns that the terrain filters read as non-drivable
-                      (dev02 standing test 2026-10-21: 4.5-5 m ring valid in 1 %% of frames, judged bad 74-100 %%).
-                      Their memory is neither written nor cleared. 0 = off.
-  prior_file    ''    a terrain PRIOR made at mapping time (map_terrain_prior.yaml + pgm, mode scale, 0..100 = cost; see
-                      terrain_map_bake.py): the 2D grid the elevation stack plans on before the robot has re-observed a
-                      cell. Merge order per cell: live terrain (judged) > prior > /map. Prior values are capped at
-                      prior_cap (89): a baked prior is never a wall, only /map (SLAM walls) and live terrain/scan are.
-                      Prior cells >= 100 (the SLAM walls copied into the bake) are dropped and left to /map.
-                      A path to a missing file = no prior (info, not an error): NAVI deletes the prior after a clean
-                      mapping save, since map_terrain (= /map via terrain_map_loader) already carries it.
-  drop_topic    ''    drop guard memory (docs/design.md section 5, haechi_terrain/drop_memory.py): terrain_grid_node's
-                      /terrain/drop_grid (100 = live drop outside the stairs lane, 50 = inside it, 0 = level ground seen
-                      again, -1 = nothing; info.origin.position.z = robot z) is voted into a memory on the /map grid.
-                      Confirmed drop cells are published as 100 AFTER the merge above: a drop edge is the one terrain
-                      judgement that becomes a real wall (254, inflated); ordinary terrain lethal stays lethal_as.
-                      '' = off: no memory, the node runs exactly as without it.
-  drop_apply    True  False = log mode: the memory is kept and its crop published, the global grid is not changed
-  drop_memory_topic   /terrain/drop_memory: the memory around the last drop grid for terrain_grid_node, 100 confirmed,
-                      30 candidate, -1 else (map frame, /map resolution, reliable volatile depth 1); '' = not published
-  drop_far_cost 89  a live drop farther than drop_judge_radius from the robot enters the global grid as this cost, not
-                    as a wall: the memory does not believe it yet (a ramp going down reads as a drop from afar), so the
-                    planner may still route towards it; the local costmap keeps it lethal. >= 100 = lethal at any range
-  drop_judge_radius 4.0 m, drop_confirm_votes 5, drop_confirm_window_s 2.0 s, drop_release_votes 5, drop_jump_dz 0.15 m,
-  drop_jump_rate 1.0 m/s, drop_jump_hold_s 10.0 s, drop_forget_s 0.0 s (0 = never): the DropMemory numbers
-  drop_memory_rate_hz 5.0   crop publish rate         drop_memory_crop 10.5   side (m) of the crop square (window 10 m)
-  flight_obstacle_topic  ''  obstacles on registered flights (docs/design.md 17.27): stairs_prior_publisher's obstacle grid
-                      (/terrain/flight_obstacles, >= 50 = obstacle). Those cells are published 100 (a wall, inflated) after every
-                      merge rule; a cell whose mark ends loses the lethal live value written meanwhile. '' = off
-                      (haechi.launch.py: unless stairs_obstacle:=true)
+  input_topic, output_topic
+  map_topic       map_server's map (transient local); its geometry defines the global grid
+  mode            'last' = last judgement wins | 'max' = never forgets a lethal cell
+  merge           'override' = a judged cell replaces the /map value (cleans a dirty map) | 'max' = /map lethal is permanent
+  rate_hz         publish rate (full-map message; keep low)
+  forget_s        a terrain cell not re-seen for this long [s] falls back to prior > /map; 0 = never
+  lethal_forget_s a cell last written from lethal evidence and not judged lethal again for this long [s] falls back to
+                  prior > /map; 0 = never, not in mode 'max' (haechi.launch.py: terrain_lethal_forget_s). Only the global
+                  grid forgets, not the local costmap. Never forgotten: confirmed drop cells (log mode included), registered
+                  flights (needs stairs_map), lethal written before the clock runs (sim time 0)
+  lethal_forget_keep_m  margin around a registered flight that is never forgotten either [m]
+  lethal_votes    lethal terrain sub-cells needed to make a map cell lethal
+  lethal_as       value published for lethal terrain (99 = high cost, not a wall; 100 = wall)
+  judge_radius    only terrain cells this close to the window centre (= the robot) are believed [m]: farther returns are
+                  sparse, at grazing angles, and read as non-drivable; their memory is neither written nor cleared. 0 = off
+  prior_file      terrain prior made at mapping time (terrain_map_bake.py; 0..100 = cost), used until a cell is judged live;
+                  its cells >= 100 (SLAM walls) are left to /map. '' or a missing file = no prior
+  prior_cap       upper limit of a prior cost: a baked prior is never a wall
+  stairs_map      map_stairs.yaml, for the flight skirt and lethal_forget_keep_m; '' = none
+  flight_skirt_m, flight_skirt_cost, flight_skirt_foot  width [m] (0 = off), cost and run past the foot [m] of the skirt
+  drop_topic      drop grid voted into the drop memory (docs/design.md section 5, haechi_terrain/drop_memory.py): 100 = live
+                  drop outside the stairs lane, 50 = inside it, 0 = level ground seen again, -1 = nothing;
+                  info.origin.position.z = robot z. Confirmed cells are published 100 (a wall, inflated). '' = off
+  drop_apply      False = log mode: the memory is kept and its crop published, the global grid is not changed
+  drop_memory_topic  memory around the last drop grid for terrain_grid_node: 100 confirmed, 30 candidate, -1 else; '' = off
+  drop_far_cost   cost of a live drop beyond drop_judge_radius (see far_drop); >= 100 = lethal at any range
+  drop_judge_radius [m], drop_confirm_votes, drop_confirm_window_s, drop_release_votes, drop_jump_dz [m],
+  drop_jump_rate [m/s], drop_jump_hold_s, drop_forget_s (0 = never): the DropMemory numbers
+  drop_memory_rate_hz, drop_memory_crop  publish rate and side [m] of the crop square (the terrain window is 10 m)
+  flight_obstacle_topic  obstacles on registered flights (>= 50; docs/design.md 17.27), published 100 (a wall, inflated);
+                  '' = off
 """
 import os
 
@@ -71,7 +49,7 @@ from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
-# Drop guard numbers (docs/design.md section 8): ROS parameter -> (DropMemory keyword, default)
+# ROS parameter -> (DropMemory keyword, default); docs/design.md section 8
 DROP_MEMORY_PARAMS = {
     "drop_judge_radius": ("judge_radius", 4.0),
     "drop_confirm_votes": ("confirm_votes", 5),
@@ -86,8 +64,8 @@ DROP_FRESH_S = 1.0   # a drop grid older than this (node clock) says nothing abo
 
 
 def flight_obstacle_cells(a, ax0, ay0, ares, ox, oy, res, shape):
-    """Obstacle grid a (int8, >= 50 = obstacle; lower-left corner ax0, ay0; cell side ares) -> bool `shape` (H, W) on the
-    grid with lower-left corner (ox, oy) and cell side res: True where a map cell holds the centre of an obstacle cell."""
+    """Obstacle grid a (>= 50 = obstacle; lower-left corner ax0, ay0; cell side ares) -> bool grid `shape` (H, W) at
+    (ox, oy), cell side res: True where a map cell holds the centre of an obstacle cell."""
     out = np.zeros(shape, bool)
     ii, jj = np.nonzero(np.asarray(a) >= 50)
     if len(ii):
@@ -99,8 +77,8 @@ def flight_obstacle_cells(a, ax0, ay0, ares, ox, oy, res, shape):
 
 
 def flight_keep_mask(stairs_raster, flights, x0, y0, shape, res, k):
-    """Cells (bool, shape) where lethal_forget_s never forgets: every registered flight widened by k [m] on all four sides
-    (a trajectory-only flight: its walked strip + k), on the grid with lower-left corner (x0, y0) and cell side res."""
+    """Cells where lethal_forget_s never forgets: every registered flight (trajectory-only: its walked strip) widened by
+    k [m] on all four sides."""
     wide = [dict(f, l_lo=float(f["l_lo"]) - k, l_hi=float(f["l_hi"]) + k) for f in flights]
     return stairs_raster.flight_footprints(wide, x0, y0, shape, res, flight_margin=k, inset=0.0, foot_margin=k,
                                            traj_half=0.41 + k)
@@ -113,36 +91,28 @@ class TerrainGlobal(Node):
         self.declare_parameter("output_topic", "/terrain/global_grid")
         self.declare_parameter("map_topic", "/map")
         self.declare_parameter("mode", "last")
-        # 1 Hz: the grid is the full /map (2.6 MB for ds1020 at 0.05 m); 2 Hz overflowed the UDP receive buffer of reliable
-        # subscribers sharing the host (RcvbufErrors, 100 s stalls, 2026-10-21) and the global costmap only updates at 1 Hz.
+        # not above 1 Hz: the full-map message (MBs) overflows the UDP receive buffer of reliable subscribers at 2 Hz
         self.declare_parameter("rate_hz", 1.0)
         self.declare_parameter("forget_s", 0.0)
         self.declare_parameter("lethal_forget_s", 0.0, ParameterDescriptor(dynamic_typing=True))
         self.declare_parameter("lethal_forget_keep_m", 1.0, ParameterDescriptor(dynamic_typing=True))
         self.declare_parameter("lethal_votes", 2)
-        # Value published for lethal terrain in the GLOBAL grid. 99 (default): StaticLayer (trinary off) scales it to 251,
-        # below the inscribed 253 that NavFn treats as a wall, so the planner routes AROUND terrain at high cost but a
-        # narrow lane never seals the robot in (ds1020 start: 1 m lane, GUI run 2026-10-20). The hard constraint stays
-        # in the local costmap's terrain layer (true 100) and in the global /scan obstacle layer. 100 = old behaviour.
+        # 99: StaticLayer (trinary off) scales it to 251, below the inscribed 253 NavFn treats as a wall, so a narrow lane
+        # never seals the robot in. The hard constraint is the local costmap's terrain layer (100) and the global /scan layer.
         self.declare_parameter("lethal_as", 99)
         self.declare_parameter("merge", "override")
         self.declare_parameter("prior_file", "")
         self.declare_parameter("prior_cap", 89)
         self.declare_parameter("judge_radius", 4.0)
-        # Flight skirt (docs/design.md 16.4), off by default: with stairs_map and flight_skirt_m > 0 the strips beside every
-        # registered flight (haechi_terrain.stairs_raster.flight_skirt) carry flight_skirt_cost in the global grid, so the
-        # planner leaves a flight through its ends, along its line (centring cost between the strips). Applied after the live merge (a live 'free' beside the stairs must not
-        # erase it) and never above flight_skirt_cost: not a wall.
+        # Flight skirt (docs/design.md 16.4): cost strips beside every registered flight, so the planner leaves a flight
+        # through its ends. A cost, not a wall.
         self.declare_parameter("stairs_map", "")
         self.declare_parameter("flight_skirt_m", 0.0, ParameterDescriptor(dynamic_typing=True))
         self.declare_parameter("flight_skirt_cost", 89)
-        # How far the strips run on past the foot line [m]. LaneAlignCritic (navi_nav2) forbids turning within the
-        # footprint reach of a flight end (0.98 m for haechi): with 0.5 the route to a goal beside the flight turns
-        # inside that reach and the robot can only follow it sideways; 1.2 = that reach + tracking error + one cell
-        # (docs/design.md 17.21).
+        # Coupled to LaneAlignCritic (navi_nav2), which forbids turning within the footprint reach of a flight end (0.98 m
+        # for haechi): 1.2 = that reach + tracking error + one cell, so routes turn outside it (docs/design.md 17.21).
         self.declare_parameter("flight_skirt_foot", 1.2, ParameterDescriptor(dynamic_typing=True))
-        # Drop guard memory (docs/design.md section 5); drop_topic '' = off. The numbers accept any numeric type: a 10 for
-        # 10.0 in stairs.yaml would otherwise be a parameter type error that stops the node at start.
+        # dynamic_typing on the numbers: a 10 for 10.0 in stairs.yaml would otherwise stop the node at start
         self.declare_parameter("drop_topic", "")
         self.declare_parameter("drop_apply", True)
         self.declare_parameter("drop_memory_topic", "/terrain/drop_memory")
@@ -150,7 +120,6 @@ class TerrainGlobal(Node):
         drop_numbers.update(drop_memory_rate_hz=5.0, drop_memory_crop=10.5, drop_far_cost=89)
         for name, default in drop_numbers.items():
             self.declare_parameter(name, default, ParameterDescriptor(dynamic_typing=True))
-        # Obstacles on registered flights (docs/design.md 17.27): stairs_prior_publisher's marks ('' = off)
         self.declare_parameter("flight_obstacle_topic", "")
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.mode, self.forget = str(g("mode")), float(g("forget_s"))
@@ -158,17 +127,17 @@ class TerrainGlobal(Node):
         self.judge_radius = float(g("judge_radius"))
         self.lethal_forget = float(g("lethal_forget_s"))
         self.keep_m = float(g("lethal_forget_keep_m"))
-        self.keep = None         # bool on the /map geometry: lethal never forgotten there (registered flights + keep_m)
+        self.keep = None         # bool on the /map geometry: lethal never forgotten there
         self.prior_src = self._load_prior(str(g("prior_file")), int(g("prior_cap")))   # (cost HxW int16, ox, oy, res) or None
-        self.prior = None        # prior resampled onto the /map geometry (int8, -1 none)
-        self.skirt = None        # flight skirt on the /map geometry (int8 cost, 0 none) or None
+        self.prior = None        # on the /map geometry (int8, -1 none)
+        self.skirt = None        # on the /map geometry (int8 cost, 0 none)
         self.skirt_m, self.skirt_cost = float(g("flight_skirt_m")), int(g("flight_skirt_cost"))
         self.skirt_foot = float(g("flight_skirt_foot"))
         self.flights = []
         if (self.skirt_m > 0 or (self.lethal_forget > 0 and self.mode != "max")) and str(g("stairs_map")):
             stairs_path = os.path.expanduser(str(g("stairs_map")))
             if not os.path.isfile(stairs_path):
-                # NAVI always passes <map>/map_stairs.yaml: a map without stairs has no such file (not an error)
+                # not an error: NAVI always passes <map>/map_stairs.yaml, a map without stairs has none
                 self.get_logger().info("no stairs map at %s: no flight skirt, lethal is forgotten on the whole map" % stairs_path)
             else:
                 try:
@@ -177,20 +146,20 @@ class TerrainGlobal(Node):
                     self.flights = stairs_raster.load(stairs_path).get("flights") or []
                 except Exception as e:
                     self.get_logger().error("flight skirt and lethal keep mask off: stairs map %s not loaded: %s" % (stairs_path, e))
-        self.map = None          # nav map (int8 HxW), geometry
+        self.map = None          # /map (int8 HxW)
         self.terr = None         # accumulated terrain cost, -1 unknown
-        self.seen = None         # last time a terrain value was written
-        self.lseen = None        # time the cell's current value was written from lethal evidence, NaN = not lethal evidence
+        self.seen = None         # node time of the last write [s], 0 = never
+        self.lseen = None        # node time the current value was written from lethal evidence [s], NaN = not lethal evidence
         self.n_in = 0
         self.drop_topic, self.drop_apply = str(g("drop_topic")), bool(g("drop_apply"))
         self.make_dmem = None    # /map info -> DropMemory on that geometry; None = drop guard off
-        self.dmem = None         # the drop memory (DropMemory) on the current /map geometry
-        self.drop_centre = None  # centre (m) of the last drop grid (= the robot): where the memory crop is cut
-        self.drop_last = None    # the last drop grid (int8 HxW, ox, oy, res, node time): which lethal local cells are live drops
+        self.dmem = None         # DropMemory on the current /map geometry
+        self.drop_centre = None  # centre [m] of the last drop grid (= the robot): where the memory crop is cut
+        self.drop_last = None    # the last drop grid (int8 HxW, ox, oy, res, node time)
         self.drop_far_cost = int(g("drop_far_cost"))
         self.drop_pub = None
         self.n_drop = self.drop_new = self.drop_released = 0
-        self.fobs = None         # bool on the /map geometry: an obstacle stands on a registered flight there; None = none
+        self.fobs = None         # bool on the /map geometry: obstacle on a registered flight
         self.fobs_msg = None     # the last obstacle grid (kept for a /map that arrives later or changes)
         tl = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.pub = self.create_publisher(OccupancyGrid, str(g("output_topic")), tl)
@@ -211,15 +180,13 @@ class TerrainGlobal(Node):
 
     def _init_drop(self, g):
         """Drop guard: votes from terrain_grid_node's drop grid, the memory crop back to it (docs/design.md sections 4, 5)."""
-        # imported only with the guard on: off needs nothing new
         from haechi_terrain.drop_memory import DropMemory, far_live_drops
         self.far_live_drops = far_live_drops
         kw = {key: g(name) for name, (key, _) in DROP_MEMORY_PARAMS.items()}
         DropMemory(0.0, 0.0, 1.0, 1, 1, **kw)                # bad numbers raise here, at start, not at the first /map
         self.make_dmem = lambda info: DropMemory(info.origin.position.x, info.origin.position.y, info.resolution,
                                                  info.width, info.height, **kw)
-        # Best effort matches the drop grid publisher whether it is reliable (terrain_grid_node's default QoS) or best
-        # effort; depth 1: a late grid is replaced, never queued behind the 10 Hz stream.
+        # best effort matches a reliable and a best effort publisher; depth 1: a late grid is replaced, never queued
         self.create_subscription(OccupancyGrid, self.drop_topic, self.on_drop,
                                  QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         self.drop_crop = float(g("drop_memory_crop"))
@@ -235,8 +202,7 @@ class TerrainGlobal(Node):
             return None
         path = os.path.expanduser(path)
         if not os.path.isfile(path):
-            # NAVI orchestrator deletes the prior after a clean mapping save (2026-11-20): it is already baked into
-            # map_terrain (the /map the loader puts in), so the merge below is identical without it (1f map: 0 cells).
+            # not an error: NAVI deletes the prior after a clean mapping save, map_terrain (= /map) already carries it
             self.get_logger().info("no terrain prior at %s (baked into map_terrain): global grid = live terrain over /map" % path)
             return None
         try:
@@ -266,7 +232,6 @@ class TerrainGlobal(Node):
             return None
 
     def _resample_prior(self, info):
-        """Prior -> /map geometry (nearest cell)."""
         cost, px, py, pr = self.prior_src
         rows, cols = np.mgrid[0:info.height, 0:info.width]
         X = info.origin.position.x + (cols + 0.5) * info.resolution; Y = info.origin.position.y + (rows + 0.5) * info.resolution
@@ -304,10 +269,8 @@ class TerrainGlobal(Node):
             self.on_flight_obstacles(self.fobs_msg)
 
     def on_flight_obstacles(self, m):
-        """Obstacle marks on the registered flights (stairs_prior_publisher: >= 50 = obstacle, its own geometry) onto the
-        /map cells. A cell whose mark is gone also loses the live value written while it stood there: the mark is the
-        memory (it holds while the obstacle is unseen and ends when the flight is seen clear), and beyond judge_radius
-        nothing else would lower the lethal value the local grid wrote."""
+        """stairs_prior_publisher's marks onto the /map cells. A cell whose mark is gone also loses its live value: beyond
+        judge_radius nothing else would lower the lethal value written while the obstacle stood there."""
         self.fobs_msg = m
         if self.map is None or self.terr is None:
             return
@@ -332,13 +295,9 @@ class TerrainGlobal(Node):
             return
         a = np.array(t.data, dtype=np.int8).reshape(t.info.height, t.info.width)
         ox, oy, res, W, H = self.geom
-        # terrain cell centres -> global cells; several terrain cells per global cell: worst (max) cost, unknown ignored
         rows, cols = np.mgrid[0:t.info.height, 0:t.info.width]
         X = t.info.origin.position.x + (cols + 0.5) * t.info.resolution; Y = t.info.origin.position.y + (rows + 0.5) * t.info.resolution
         gi = ((Y - oy) / res).astype(int); gj = ((X - ox) / res).astype(int)
-        # judge_radius: believe only the inner disc of the rolling window around its centre (the robot). The outer ring
-        # is seen at grazing angles with a point every few frames and the filters call it non-drivable; those cells are
-        # neither written nor cleared here, they wait for a closer look.
         near = np.ones(a.shape, bool)
         if self.judge_radius > 0.0:
             cx = t.info.origin.position.x + t.info.width * t.info.resolution / 2.0
@@ -350,16 +309,14 @@ class TerrainGlobal(Node):
         flat = gi[ok] * W + gj[ok]
         vals = a[ok].astype(np.int16)
         vals[self.far_drop(a, X, Y)[ok] & (vals >= 100)] = self.drop_far_cost
-        # Aggregate the 0.05 m terrain cells into the 0.1 m map cell: lethal only when at least `lethal_votes` of the
-        # sub-cells are lethal (an isolated lethal speck - one grass blade voxel, one flickering cell - must not become
-        # a global wall: with the inscribed band NavFn treats 253 as impassable and a 1 m lane sealed itself at the
-        # ds1020 start, GUI run 2026-10-20 17:50); otherwise the max of the non-lethal costs.
+        # A map cell is lethal only with `lethal_votes` lethal terrain sub-cells, else the max of the non-lethal costs: one
+        # flickering cell or grass blade must not seal a narrow lane.
         agg = np.full(H * W, -1, np.int16)
         nonleth = vals < 100
         np.maximum.at(agg, flat[nonleth], vals[nonleth])
         nl = np.zeros(H * W, np.int16)
         np.add.at(nl, flat[~nonleth], 1)
-        # votes are capped at the number of terrain sub-cells per map cell (a 0.05 m SLAM pgm has ONE: then 1 vote is lethal)
+        # capped at the sub-cells per map cell: a 0.05 m map has ONE, then 1 vote is lethal
         need = max(1, min(self.lethal_votes, int(round((res / t.info.resolution) ** 2))))
         leth = np.flatnonzero(nl >= need)
         agg[leth] = self.lethal_as
@@ -374,15 +331,12 @@ class TerrainGlobal(Node):
         now = self.now_s()
         self.seen.ravel()[upd] = now
         ls = self.lseen.ravel()
-        # the stored value came from lethal evidence (lethal_as, or the lone-speck 89): its clock restarts; anything else
-        # written (free, cost, a lone lethal sub-cell outvoted by other sub-cells) has none. Before the clock runs (sim
-        # time 0 until /clock) there is no clock to restart: no time, kept until judged again.
+        # lethal evidence (lethal_as or the lone speck) restarts the cell's forget clock, any other value has none; before
+        # the node clock runs (sim time 0 until /clock) a lethal cell gets no time: kept until judged again
         lev = np.zeros(H * W, bool); lev[leth] = True; lev |= speck
         ls[upd] = np.where(lev[upd] & (now > 0.0), now, np.nan)
-        # Inside the current window the local map is the truth: cells it now reports UNKNOWN lose their memory,
-        # otherwise a lethal cell written while the LIO was still initialising (before clear_map) stays forever
-        # and walls the start in (GUI run 2026-10-20 17:40: 67 lethal cells within 0.8 m, NavFn found no path).
-        # Memory therefore only persists OUTSIDE the 10 m window.
+        # Within judge_radius the local map is the truth: a cell it reports UNKNOWN loses its memory, otherwise lethal cells
+        # written while the LIO was still initialising would wall the start in.
         win = (gi >= 0) & (gi < H) & (gj >= 0) & (gj < W) & near
         wflat = np.unique(gi[win] * W + gj[win])
         unk = wflat[agg[wflat] < 0]
@@ -390,13 +344,10 @@ class TerrainGlobal(Node):
         self.n_in += 1
 
     def far_drop(self, a, X, Y):
-        """Cells of the local grid a (cell centres X, Y) on a live drop farther than drop_judge_radius from the robot
-        (drop_memory.far_live_drops). Out there the drop memory does not believe drop evidence yet, so neither does the
-        global grid: such a cell is a cost (drop_far_cost), not a wall, and the planner may route towards it. The local
-        costmap keeps the live drop lethal at any range, and within the radius the cell is lethal here as well and the
-        memory confirms it. Why (Isaac runs 2026-12-11): the crest of an unregistered ramp was walled in the global grid
-        from 3-4 m away and the robot never came close enough to see the ramp's surface. Off (nothing is far) in log
-        mode, without a fresh drop grid (DROP_FRESH_S) and with drop_far_cost outside 0..99."""
+        """Cells of the local grid a (cell centres X, Y) on a live drop farther than drop_judge_radius from the robot. They
+        become a cost (drop_far_cost), not a wall: a ramp going down reads as a drop from afar and the robot must be able to
+        come close enough to see it. The local costmap keeps the drop lethal at any range. All False in log mode, without a
+        fresh drop grid (DROP_FRESH_S) and with drop_far_cost outside 0..99."""
         if self.dmem is None or not self.drop_apply or self.drop_last is None or not 0 <= self.drop_far_cost < 100:
             return np.zeros(a.shape, bool)
         d, dx, dy, dres, t = self.drop_last
@@ -405,7 +356,6 @@ class TerrainGlobal(Node):
         return self.far_live_drops(X, Y, d, dx, dy, dres, self.dmem.judge_radius)
 
     def on_drop(self, d):
-        """One drop grid (10 Hz, ~40k cells) into the drop memory; DropMemory touches only the cells the grid reports."""
         if self.dmem is None:
             return
         if d.header.frame_id and self.frame and d.header.frame_id != self.frame:
@@ -415,14 +365,14 @@ class TerrainGlobal(Node):
         info = d.info
         try:
             a = np.array(d.data, dtype=np.int8).reshape(info.height, info.width)
-            # the grid's stamp is its sensor time and paces the 2 s confirm window; an unstamped grid uses the node clock
+            # the stamp (sensor time) paces the confirm window; an unstamped grid uses the node clock
             t = d.header.stamp.sec + d.header.stamp.nanosec * 1e-9
             if t <= 0.0:
                 t = self.now_s()
             r = self.dmem.update(a, info.origin.position.x, info.origin.position.y, info.resolution, info.origin.position.z, t)
         except Exception as e:
-            # The memory is an add-on: a bad message must not take the node, and with it the global costmap's map, down.
-            # The live drop keeps protecting the robot in the local costmap.
+            # A bad message must not take the node, and with it the global costmap's map, down; the live drop still
+            # protects the robot in the local costmap.
             self.get_logger().error("drop memory: drop grid not used: %s" % e, throttle_duration_sec=5.0)
             return
         self.drop_centre = (info.origin.position.x + 0.5 * info.width * info.resolution,
@@ -440,11 +390,11 @@ class TerrainGlobal(Node):
             self.drop_new = self.drop_released = 0
 
     def publish_drop_memory(self):
-        """The memory around the robot for terrain_grid_node, which applies its 100 cells outside the stairs lane."""
+        """For terrain_grid_node, which applies the 100 cells outside the stairs lane."""
         if self.dmem is None or self.drop_centre is None:
             return
         a, x0, y0 = self.dmem.crop(self.drop_centre[0], self.drop_centre[1], self.drop_crop)
-        if a.size == 0:                                     # the robot is off the /map: nothing can be remembered there
+        if a.size == 0:                                     # the robot is off the /map
             return
         m = OccupancyGrid(); m.header.frame_id = self.frame; m.header.stamp = self.get_clock().now().to_msg()
         m.info.resolution = self.dmem.res; m.info.width = a.shape[1]; m.info.height = a.shape[0]
@@ -453,11 +403,11 @@ class TerrainGlobal(Node):
         self.drop_pub.publish(m)
 
     def now_s(self):
-        """Node clock: wall time on the robot, /clock in a bag replay or the sim, so forget_s means the same everywhere."""
+        """Node clock [s] (/clock in a bag replay or the sim), so forget_s means the same everywhere."""
         return self.get_clock().now().nanoseconds * 1e-9
 
     def on_reset(self, req, res):
-        """Forget the accumulated LIVE terrain and the drop memory (called with the elevation map's clear_map, e.g. after the SLAM init pose); the prior stays."""
+        """Forget the LIVE terrain and the drop memory (called with the elevation map's clear_map); the prior stays."""
         if self.terr is not None:
             self.terr[:] = -1; self.seen[:] = 0.0; self.lseen[:] = np.nan
         if self.dmem is not None:
@@ -468,7 +418,7 @@ class TerrainGlobal(Node):
         return res
 
     def live(self, sl=np.s_[:, :]):
-        """The live terrain memory for the cells sl after forget_s and lethal_forget_s (-1 = falls back to prior > /map)."""
+        """Terrain memory after forget_s and lethal_forget_s (-1 = falls back to prior > /map)."""
         terr = self.terr[sl]
         if self.forget > 0:
             seen = self.seen[sl]
@@ -479,47 +429,44 @@ class TerrainGlobal(Node):
             with np.errstate(invalid="ignore"):
                 gone = self.now_s() - ls > self.lethal_forget       # NaN (no lethal evidence) compares False
             if self.dmem is not None:
-                gone &= ~self.dmem.confirmed[sl]               # a drop edge the memory confirmed is never forgotten here
+                gone &= ~self.dmem.confirmed[sl]               # a confirmed drop edge is never forgotten
             if self.keep is not None:
                 gone &= ~self.keep[sl]                         # nor a registered flight's edges
             terr = np.where(gone, -1, terr)
         return terr
 
     def merged(self, sl=np.s_[:, :]):
-        """The published grid (int8) for the map cells sl = (row slice, column slice); the whole map by default."""
+        """The published grid (int8) for the map cells sl = (row slice, column slice)."""
         terr = self.live(sl); cmap = self.map[sl]
-        # Walls stay walls (2026-10-29): with plain 'live > prior > /map' the wall foot, judged graded at a grazing angle,
-        # and the capped prior (89) replaced the SLAM wall (100) - on the 1f map only 57 % of the SLAM wall cells were
-        # still lethal in the global costmap and NavFn planned through walls. Now the prior only fills cells the map
-        # leaves free/unknown, and a live judgement lowers a wall only when it says FREE (0: the phantom-obstacle case).
+        # Walls stay walls, or NavFn plans through them: the prior only fills cells the map leaves free/unknown, and a live
+        # judgement lowers a wall only when it says FREE (0: a phantom obstacle in the map).
         wall = cmap >= self.lethal_as
         if self.prior is None:
             base = cmap
         else:
             prior = self.prior[sl]
-            base = np.where((prior >= 0) & (cmap <= 0), prior, cmap)                                # prior > free/unknown map
+            base = np.where((prior >= 0) & (cmap <= 0), prior, cmap)
         if self.merge == "override":
             keep_wall = wall & (terr > 0)
-            out = np.where((terr >= 0) & ~keep_wall, terr, base).astype(np.int8)                     # live > prior > /map, walls kept
+            out = np.where((terr >= 0) & ~keep_wall, terr, base).astype(np.int8)
         else:
             out = np.where(terr >= 0, np.maximum(base, terr), base).astype(np.int8)
         if self.skirt is not None:
-            sk = self.skirt[sl]; up = sk > np.maximum(out, 0)      # raises only: unknown and free cells too, never lowers
+            sk = self.skirt[sl]; up = sk > np.maximum(out, 0)      # after the live merge (a live 'free' must not erase it); raises only
             out[up] = sk[up]
         if self.fobs is not None:
-            # An obstacle on a registered flight is a real wall too (100 -> 254, inflated): the planner must keep the body
-            # off it, and find the flight closed when the body does not fit beside it (lethal_as 99 is not inflated).
+            # a real wall (100 -> 254, inflated; lethal_as 99 is not): the planner must find the flight closed when the body
+            # does not fit beside the obstacle
             out[self.fobs[sl]] = 100
         if self.dmem is not None and self.drop_apply:
-            # Drop guard: a confirmed drop edge is the one terrain judgement published as a real wall (100 -> 254, inflated).
-            # Set after every merge rule above, so neither a live 'free' nor lethal_as / prior_cap can soften it.
+            # last: a confirmed drop edge is a real wall (100 -> 254, inflated); no merge rule above may soften it
             out[self.dmem.confirmed[sl]] = 100
         return out
 
     def publish(self):
         if self.map is None or self.terr is None:
             return
-        out = self.merged(); terr = self.live()             # the log count below, on the same cells as the merge
+        out = self.merged(); terr = self.live()
         m = OccupancyGrid(); m.header.frame_id = self.frame; m.header.stamp = self.get_clock().now().to_msg()
         m.info = self.info; m.data = out.ravel().tolist()
         self.pub.publish(m)
@@ -540,7 +487,7 @@ def main():
         rclpy.spin(n)
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
-    except Exception as e:                      # anything else used to end the node without a word, exit code 0
+    except Exception as e:
         rc = 1
         try:
             n.get_logger().error("terrain_global_node stopped: %r" % (e,))
@@ -548,7 +495,7 @@ def main():
             pass
     try:
         n.destroy_node(); rclpy.shutdown()
-    except BaseException:                       # a second SIGINT from launch lands here; nothing left to do
+    except BaseException:                       # a second SIGINT from launch lands here
         pass
     return rc
 

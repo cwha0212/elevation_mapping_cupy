@@ -1,23 +1,16 @@
 #!/usr/bin/env python3
 """Register the stairs during MAPPING (prior_record:=true, next to terrain_prior_recorder).
 
-While the operator drives the robot and NAVI maps, this node keeps
-  - the robot's 3D trajectory: TF map <- cloud frame (lidar_frame) at every cloud stamp
-  - the clouds (/points/merged_deskewed) accumulated in map coordinates as 5 cm voxels within max_range of the robot:
-    centroid, point count, number of clouds that saw the voxel, first/last time seen
-On save (Trigger ~/save, or at shutdown when save_on_shutdown) it writes <out_dir>/stairs_record.npz (a temporary file,
-removed by the fit on success, kept for an offline refit on failure) and starts stairs_fit.py on it in a detached
-process (the fit takes ~20 s on the 334 s / 6-flight 2026-10-27 bag, longer than launch waits at shutdown), which writes
-  <out_dir>/map_stairs.yaml   flights (map frame: first riser, axis, lateral extent, n, rise, tread, levels) + staircases
-  <out_dir>/map_stairs.png    review figure: top view of the registered flights + per-flight section with the fitted steps
-The navigation stack loads map_stairs.yaml through stairs_prior_publisher.py (stairs:=true stairs_map:=...).
+Keeps the robot's 3D trajectory (TF map <- cloud frame at every cloud stamp) and the clouds accumulated in the map frame as
+voxels within max_range [m] (centroid, point count, number of clouds, first/last time seen).
+A save (Trigger ~/save, or at shutdown with save_on_shutdown) writes <out_dir>/stairs_record.npz (temporary: the fit removes
+it on success, keeps it for an offline refit on failure) and starts stairs_fit.py on it in a detached process, because the
+fit takes longer than launch waits at shutdown. The fit writes
+  <out_dir>/map_stairs.yaml   flights + staircases in the map frame, read by stairs_prior_publisher.py
+  <out_dir>/map_stairs.png    review figure
 
-Why the trajectory and the accumulated cloud and not the live stairs layer: the merged cloud is a 0.15 m voxel grid, a
-single frame cannot separate 0.165 m risers (stairs_filter confirmed 0 % of 6 flights on the 2026-10-27 bag); the robot's
-own height along its path finds every flight it walked, and many frames in different voxel phases resolve the steps
-(6/6 flights, first riser within 2 cm of the offline fit). Flights that were seen but never walked are not registered.
-
-Cost: one np.unique per cloud and a sorted merge every merge_every clouds; ~2-6 M voxels for a 300 s run.
+Not the live stairs layer: the merged cloud is a 0.15 m voxel grid, so a single frame cannot separate 0.165 m risers; many
+frames in different voxel phases can. Flights that were seen but never walked are not registered.
 """
 import os
 import signal
@@ -57,20 +50,17 @@ class StairsRecorder(Node):
         self.merge_every = int(g("merge_every", 20))
         self.save_on_shutdown = bool(g("save_on_shutdown", True))
         self.max_tf_age = float(g("max_tf_age", 0.15))
-        # memory bound: every prune_every merges drop voxels last seen > keep_recent_s ago that lie farther than keep_r from
-        # every stair traversal found so far (the fit only reads +-2 m along / +-2.5 m across a flight). Without it the table
-        # grew with the mapped area: 7.0 M voxels / 629 MB RSS for the 334 s 1f bag.
-        # The gentle-ramp candidates of the fit's second pass (haechi_terrain/gentle.py, docs/design.md 17.8) count as
-        # traversals here too, without its level condition: otherwise the points of a gentle ramp were pruned before the fit.
+        # Memory bound: every prune_every merges (0 = never) drop voxels last seen > keep_recent_s ago and farther than keep_r
+        # [m] from every stair traversal. keep_r must cover what the fit reads: +-2 m along, +-2.5 m across a flight.
         self.prune_every = int(g("prune_every", 10)); self.keep_recent_s = float(g("keep_recent_s", 60.0)); self.keep_r = float(g("keep_r", 4.0))
         self.n_pruned = 0
         self.run_fit = bool(g("run_fit", True))
-        self.tf = tf2_ros.Buffer(cache_time=rclpy.duration.Duration(seconds=30.0)); # TF on its own node + thread: Humble's spin_thread listener spins the node it is given, so with `self` that thread
-        # also ran the cloud callbacks and the buffer fell ~4.5 s behind the clouds (every lookup failed on the 1f bag)
+        self.tf = tf2_ros.Buffer(cache_time=rclpy.duration.Duration(seconds=30.0)); # TF on its own node: Humble's spin_thread listener spins the node it is given; with `self` that thread would
+        # also run the cloud callbacks and the buffer would fall behind the clouds
         self.tf_node = rclpy.create_node("stairs_prior_recorder_tf", parameter_overrides=[
             rclpy.parameter.Parameter("use_sim_time", value=bool(self.get_parameter("use_sim_time").value))])
         self.tfl = tf2_ros.TransformListener(self.tf, self.tf_node, spin_thread=True)
-        # master voxel table (sorted keys)
+        # voxel table; keys stay sorted (searchsorted in _merge)
         self.keys = np.zeros(0, np.int64); self.sum = np.zeros((0, 3)); self.cnt = np.zeros(0, np.int64)
         self.frames = np.zeros(0, np.int32); self.tfirst = np.zeros(0); self.tlast = np.zeros(0)
         self.batch = []
@@ -83,7 +73,6 @@ class StairsRecorder(Node):
         q = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.pub_viz = self.create_publisher(MarkerArray, "~/markers", q)
         self.create_timer(2.0, self.publish_viz)
-        # rviz: the accumulated map (voxels seen >= 2 times, at most viz_max_points) every viz_cloud_s
         self.pub_cloud = self.create_publisher(PointCloud2, "~/accumulated", q)
         self.viz_cloud_s = float(g("viz_cloud_s", 3.0)); self.viz_max = int(g("viz_max_points", 400000))
         if self.viz_cloud_s > 0:
@@ -105,7 +94,7 @@ class StairsRecorder(Node):
             tr = self.tf.lookup_transform(self.map_frame, m.header.frame_id, st, timeout=rclpy.duration.Duration(seconds=0.1))
         except Exception as e:
             tr = None
-            try:     # latest transform if it is within max_tf_age of the cloud (TF publishers that tick on their own clock)
+            try:     # for TF publishers that tick on their own clock: the latest transform within max_tf_age [s]
                 lt = self.tf.lookup_transform(self.map_frame, m.header.frame_id, rclpy.time.Time())
                 if abs(lt.header.stamp.sec + lt.header.stamp.nanosec * 1e-9 - ts) <= self.max_tf_age:
                     tr = lt
@@ -152,7 +141,7 @@ class StairsRecorder(Node):
         self.pub_cloud.publish(pc2.create_cloud_xyz32(h, P))
 
     def publish_viz(self):
-        """rviz: trajectory (foot height, red where the walked slope says 'stairs') + the stair traversals found so far."""
+        """rviz: trajectory at foot height (red = steep) + the stair traversals found so far."""
         if len(self.traj) < 30:
             return
         from geometry_msgs.msg import Point
@@ -219,7 +208,8 @@ class StairsRecorder(Node):
         self.n_pruned += n0 - len(self.keys)
 
     def _gentle_candidates(self, t, foot):
-        """The fit's second-pass candidates (gentle ramps, no level condition) when the fit will run that pass, else []."""
+        """The fit's second-pass candidates (docs/design.md 17.8), without its level condition, or [] when that pass is off:
+        prune must not drop the points of a gentle ramp before the fit."""
         c = self._stairs_fit().cfg()
         if not (c.get("ramps", False) and c.get("gentle_pass", False)):
             return []
@@ -268,8 +258,7 @@ class StairsRecorder(Node):
         msg = "stairs record saved: %s (%d poses, %d voxels, z %.2f .. %.2f)" % (path, len(tr), int(keep.sum()), tr[:, 3].min(), tr[:, 3].max())
         self.get_logger().info(msg); self.saved = True
         if self.run_fit:
-            # the fit writes stairs_fit.log itself (same run as the yaml); stairs_fit.err only catches a crash. The record
-            # is a temporary file: the fit removes it when it succeeds and keeps it when it fails (refit offline).
+            # the fit writes stairs_fit.log itself; stairs_fit.err only catches a crash
             fit = os.path.join(os.path.dirname(os.path.realpath(__file__)), "stairs_fit.py")
             err = open(os.path.join(self.out_dir, "stairs_fit.err"), "w")
             subprocess.Popen([sys.executable, fit, "--record", path, "--out", self.out_dir, "--delete_record"], stdout=subprocess.DEVNULL,
@@ -287,15 +276,13 @@ def main():
         rclpy.spin(n)
     except KeyboardInterrupt:
         pass
-    except Exception as e:                  # noqa: BLE001 - ExternalShutdownException on SIGINT; anything else is a bug: say so
+    except Exception as e:                  # noqa: BLE001 - ExternalShutdownException on SIGINT
         if type(e).__name__ != "ExternalShutdownException":
             import traceback
             n.get_logger().error("stopped by %s:\n%s" % (e, traceback.format_exc()))
     finally:
         if n.save_on_shutdown and not n.saved:
-            # ros2 launch forwards its own SIGINT to every node after a Ctrl-C / group signal already hit us, and
-            # SIGTERMs after sigterm_timeout: either one used to abort the save mid-write (KeyboardInterrupt in
-            # savez, measured 2026-11-19). The save is the whole point of shutting down, so let it finish.
+            # ros2 launch sends a second SIGINT, then SIGTERM after sigterm_timeout: neither may abort the save mid-write
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             try:

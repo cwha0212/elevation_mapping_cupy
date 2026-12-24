@@ -1,35 +1,14 @@
-"""(haechi_terrain.terrain_map; CLI: scripts/terrain_map_merge.py) Merge the terrain PRIOR into the SLAM 2D map -> map_terrain.pgm/yaml, the elevation stack's 2D map of a map folder.
+"""Merge the terrain PRIOR into the SLAM 2D map -> map_terrain.png/yaml, a Nav2 map on the geometry of map.yaml.
+CLI: scripts/terrain_map_merge.py; also run at the end of terrain_prior_recorder's save when map.yaml already exists.
 
-A mapping run leaves NAVI's artifacts in ~/map_folder/<map>/<submap>/ (map.pcd, map.pgm + map.yaml from the octomap
-projection, marker_map.yaml, hybrid: map_global.yaml) and, with `haechi.launch.py prior_record:=true`, the terrain prior
-(map_terrain_prior.pgm/yaml + terrain_prior.npz, terrain_prior_recorder). This script puts the two together on the
-geometry of map.yaml (origin, resolution, size), so the result is a drop-in Nav2 map file beside the SLAM one:
+  mode scale, 0 free .. cap terrain cost (never a wall) .. 100 SLAM wall, unknown = transparent. PNG, not PGM: in scale
+  mode nav2's map_io takes only alpha < 1 as unknown (205 would come back as cost 19).
 
-  map_terrain.png / map_terrain.yaml   mode scale, 0 free .. 89 terrain cost (capped, never a wall) .. 100 SLAM wall,
-                                       unknown = transparent (alpha 0). PNG, not PGM: nav2's map_io has no unknown
-                                       pixel in scale mode (205 would come back as cost 19); only alpha < 1 is unknown.
+Per cell: SLAM wall -> 100, whatever the terrain says (the terrain never sees a wall face); else the prior cost where it
+judged the cell; else the SLAM value. map.pgm is never modified: the robot's default nav2 keeps loading map.yaml.
 
-Per cell (same rule as terrain_global_node's 'override' merge, prior-only):
-  SLAM wall (map.pgm occupied)   -> 100, whatever the terrain says (the terrain never sees a wall face)
-  terrain prior judged the cell  -> prior cost (0..cap), replacing SLAM free/unknown
-  otherwise                      -> the SLAM value (free 0 / unknown)
-
-map.pgm is never modified (decision 2026-10-21): the robot's default nav2 keeps loading map.yaml, the elevation
-variant loads map_terrain.yaml (nav2 `map:=`) or hands map_terrain_prior.yaml to terrain_global_node.
-
-The yaml thresholds are chosen so nav2's map_server (mode scale: occ = (255 - pixel) / 255) returns the cost back:
-occupied_thresh 0.995 makes only pixel 0 (SLAM wall) lethal 100, free_thresh 0.005 makes pixel 254 free 0, everything
-between comes back as the baked cost (+-1). With the Humble default 0.65 a prior of 89 would read as a wall. Verified
-with nav2_map_server (Humble, 2026-10-21): wall -> 100, alpha 0 -> -1, cost 89 -> 89, free -> 0. The global costmap
-then needs trinary_costmap false (nav2_params_elevation.yaml). (For comparison, NAVI's own map.yaml with free_thresh
-0.25 makes map_server read its 205 unknown pixels as FREE.)
-
-  terrain_map_merge.py <map_dir>                       # map.yaml + map_terrain_prior.yaml in that folder -> map_terrain.*
-  terrain_map_merge.py <map_dir> --prior <yaml> --out <stem> --cap 89   # stem -> <stem>.png + <stem>.yaml
-  terrain_map_merge.py <map_dir> --map map_slam.yaml   # another SLAM map file in the folder
-
-Runs automatically at the end of terrain_prior_recorder's save when map.yaml already exists in its out_dir, and from
-the CLI any time later (the SLAM pgm is written by laserMapping at mapping shutdown, so the recorder may be first).
+The thresholds make nav2's map_server return the baked cost (+-1): with the Humble default 0.65 a prior of 89 would read as
+a wall. The global costmap then needs trinary_costmap false (nav2_params_elevation.yaml).
 """
 import os
 
@@ -44,7 +23,7 @@ FREE_THRESH = 0.005
 
 
 def _read_map(yaml_path):
-    """Nav2 map yaml + pgm -> (cost int16 HxW with row 0 = bottom, -1 unknown, 0 free, 100 wall or 1..99 scaled), info."""
+    """(cost int16 HxW, row 0 = bottom, -1 unknown, 0 free, 100 wall or 1..99 scaled; the yaml dict)."""
     import yaml
     from PIL import Image
     y = yaml.safe_load(open(yaml_path))
@@ -61,22 +40,21 @@ def _read_map(yaml_path):
         k = (img != UNKNOWN_PIXEL) if transparent is None else ~transparent
         cost[k] = np.round(100.0 * (1.0 - img[k] / 254.0)).astype(np.int16)
     else:
-        # pixel classes as laserMapping writes them (0 wall / 205 unknown / 254 free), like terrain_global_node's loader;
-        # the yaml thresholds are nav2's reading, and with free_thresh 0.25 nav2 itself reads 205 as free
+        # laserMapping's pixels (0 wall / 205 unknown / 254 free), not the yaml thresholds: free_thresh 0.25 reads 205 as free
         cost[img < 50] = 100
         cost[img > 230] = 0
     return cost, y
 
 
 def _write_map(stem_path, cost, info):
-    """cost (-1 unknown / 0..100, row 0 = bottom) -> <stem>.pgm + <stem>.yaml (mode scale, thresholds see module doc)."""
+    """cost (-1 unknown / 0..100, row 0 = bottom) -> <stem>.png + <stem>.yaml."""
     from PIL import Image
     img = np.full(cost.shape, UNKNOWN_PIXEL, np.uint8)
     k = cost >= 0
     img[k] = np.round(254.0 * (1.0 - np.clip(cost[k], 0, 100) / 100.0)).astype(np.uint8)
     rgba = np.zeros(cost.shape + (4,), np.uint8)
     rgba[..., :3] = img[..., None]
-    rgba[..., 3] = np.where(k, 255, 0).astype(np.uint8)       # unknown = transparent (nav2 scale mode)
+    rgba[..., 3] = np.where(k, 255, 0).astype(np.uint8)
     Image.fromarray(rgba[::-1], "RGBA").save(stem_path + ".png")
     o = info["origin"]
     with open(stem_path + ".yaml", "w") as f:
@@ -87,7 +65,7 @@ def _write_map(stem_path, cost, info):
 
 
 def _resample(cost, info_src, shape, info_dst):
-    """Nearest-cell resample of a cost grid onto another map geometry; -1 where the source has no cell."""
+    """Nearest cell; -1 where the source has none."""
     H, W = shape
     res_d = float(info_dst["resolution"]); ox_d, oy_d = float(info_dst["origin"][0]), float(info_dst["origin"][1])
     res_s = float(info_src["resolution"]); ox_s, oy_s = float(info_src["origin"][0]), float(info_src["origin"][1])
@@ -101,10 +79,8 @@ def _resample(cost, info_src, shape, info_dst):
 
 
 def stairs_lane_cost(stairs_yaml, X, Y, base=8, edge=45):
-    """Lane-centre gradient inside the registered flights and their end margins: cost = base at the flight centreline,
-    rising linearly to `edge` at the lateral limits. NavFn then runs the global path down the middle of every flight and
-    arrives square to the first riser (the A-3 wedge, 2026-10-29: a diagonal entry from the landing). Returns float HxW
-    with NaN where no flight applies."""
+    """float HxW, NaN off the flights and their end margins: `base` at the flight centreline rising linearly to `edge` at the
+    lateral limits, so that the global path arrives square to the first riser."""
     import yaml
     d = yaml.safe_load(open(stairs_yaml)); out = np.full(X.shape, np.nan)
     for f in d.get("flights", []):
@@ -119,7 +95,7 @@ def stairs_lane_cost(stairs_yaml, X, Y, base=8, edge=45):
 
 
 def stairs_cells(stairs_yaml, map_yaml, shape, info, lateral_margin=0.0):
-    """bool HxW on the map geometry: registered stair segments (flights + landings + margins, walls cut) of map_stairs.yaml."""
+    """bool HxW on the map geometry: flights + landings + margins, walls cut."""
     import yaml
     d = yaml.safe_load(open(stairs_yaml))
     if not d.get("flights"):
@@ -134,23 +110,20 @@ def stairs_cells(stairs_yaml, map_yaml, shape, info, lateral_margin=0.0):
     return out
 
 
-LOW_BAND = 0.05         # [m] tops of one cell within this of each other are one run of like readings
+LOW_BAND = 0.05         # [m] tops within this of each other are one run of like readings
 LOW_KEEP = 5            # views in a row a level must last before it can be the cell's lowest top
-LOW_COUNT = 0.15        # [m] a view counts as "at the lowest top" up to this far above it (below low_step_max 0.20)
+LOW_COUNT = 0.15        # [m] a view this far above the lowest top still counts as at it; keep below low_step_max
 
 
 def track_lowest_top(hi_min, n_low, n_seen, run, n_run, hi, k, band=LOW_BAND, keep=LOW_KEEP, count=LOW_COUNT):
-    """One view of the mapping run into the record of what a cell looked like when it was emptiest. In place.
+    """One view of the mapping run into the record of what a cell looked like when it was emptiest (docs/design.md 17.35: the
+    last view of a cell often shows somebody walking behind the robot). In place.
       hi      the highest height per cell in this view, k the cells this view measured
-      hi_min  the lowest top the cell has STAYED at: for `keep` views in a row within `band` (NaN = none yet)
+      hi_min  the lowest top the cell has STAYED at for `keep` views in a row within `band` (NaN = none yet); not the plain
+              minimum: far cells read 0.1-0.3 m low for a view or two
       n_low   in how many views the top was no more than `count` above hi_min
-      n_seen  in how many views the cell had a height at all (n_low / n_seen = the share of them at the lowest level)
-      run, n_run   working state, not saved: the level of the current run of like readings and its length
-    Why (2026-12-17, docs/design.md 17.35): `hi` of terrain_height.npz is the LAST view of a cell, and somebody who walks
-    behind the mapping robot is the last thing every cell on the way shows (1F bag: blobs 1.0-1.5 m high that were there in
-    5-28 % of the views of their cells). The merge took them for steps and kept the SLAM speckle beside them as walls.
-    Why runs and a wide count: far cells read 0.1-0.3 m low for a view or two. As a plain minimum that one reading held
-    the lowest top of 15 % of the raised cells on that map, and the floor seen in every other view no longer counted."""
+      n_seen  in how many views the cell had a height at all
+      run, n_run   working state, not saved: the level of the current run of like readings and its length"""
     def more(n, m):
         n[m] = np.minimum(n[m].astype(np.int64) + 1, np.iinfo(n.dtype).max).astype(n.dtype)
     with np.errstate(invalid="ignore"):
@@ -159,8 +132,8 @@ def track_lowest_top(hi_min, n_low, n_seen, run, n_run, hi, k, band=LOW_BAND, ke
     run[fresh] = hi[fresh]; n_run[fresh] = 1
     more(n_run, cont)
     with np.errstate(invalid="ignore"):
-        lower = k & (n_run >= keep) & (~np.isfinite(hi_min) | (run < hi_min - band))      # a lower level that lasted
-        again = lower & ~(hi_min - run <= count)       # the first level, or one far below the old: its count starts here
+        lower = k & (n_run >= keep) & (~np.isfinite(hi_min) | (run < hi_min - band))
+        again = lower & ~(hi_min - run <= count)       # the first level, or one far below the old: its count restarts
     n_low[again] = n_run[again]
     hi_min[lower] = run[lower]
     with np.errstate(invalid="ignore"):
@@ -171,29 +144,18 @@ def track_lowest_top(hi_min, n_low, n_seen, run, n_run, hi, k, band=LOW_BAND, ke
 
 def ground_evidence(height_npz, shape, info, radius, step_max, settled_views=0, settled_share=0.5, transient_max=2.0, settled_area=0.06,
                     settled_fringe=0.30, whole_cell=False, stats=None):
-    """(flat, stepped), bool HxW on the map geometry, from the heights the mapping run recorded (terrain_height.npz of
-    terrain_prior_recorder: x0, y0, res, lo, hi; NaN = not measured).
-      flat     the ground is MEASURED level: every cell within `radius` has a height (the ground on all sides was seen;
-               next to a face seen from one side only the other side is missing and nothing is claimed) and the highest
-               minus the lowest height within `radius` is below `step_max`.
-      stepped  a height step is MEASURED: the heights that were seen within `radius` differ by `step_max` or more.
-               whole_cell: by the TOPS of the cells only, so the lower level must fill a whole cell of the record.
-               A cell holds the lowest and the highest of its four 0.05 m readings; one reading 0.15-0.3 m below
-               the floor inside a cell (1F map, open floor before the stairs) is then not a step. A post still is.
-    settled_views > 0 (and a record with hi_min, n_low, n_seen: track_lowest_top): a cell whose top stayed at least
-    `step_max` (and at most `transient_max`: a person, a cart, not the floor above) lower than its last view for that
-    many views is left out of the height range (it still counts as measured: the ground there was seen), when one more
-    thing holds:
-      - it was at the lower top in at least `settled_share` of the views it had a height in (what the last view showed
-        was not there most of the time), or
-      - it lies in a connected blob of such cells of at least `settled_area` m2 (0 = this test off). Something that wide
-        is not missed by the lidar for a second, so ground seen empty there WAS empty, however long the thing then stood.
-    The two tell a person (wide, or there at the end of the cell's views only) from a thin post found a second late
-    (narrow, and there from then on), which stays.
-    settled_fringe [m] > 0: so are the cells joined to such a cell within that distance whose last top is LOW_BAND or
-    more above their own lowest lasting top. That is the low rim of what left: the elevation map lowers a cell over
-    several views, and the robot was out of range before it was done (1F map: 0.15-0.19 m left, which with a low
-    reading beside it made the 0.20 m "step" that kept half of the speckle).
+    """(flat, stepped), bool HxW on the map geometry, from terrain_height.npz of terrain_prior_recorder (x0, y0, res, lo, hi;
+    NaN = not measured). Lengths in m.
+      flat     MEASURED level: every cell within `radius` has a height (a face seen from one side only claims nothing) and
+               their range is below `step_max`.
+      stepped  the heights seen within `radius` differ by `step_max` or more. whole_cell: by the TOPS of the cells only, so
+               one low reading inside a cell is not a step; a post still is.
+    settled_views > 0 (needs hi_min, n_low, n_seen in the record: track_lowest_top): something that left is not compared. A
+    cell whose top stayed step_max .. transient_max (a person, a cart, not the floor above) below its last view for that
+    many views is left out of the range (it still counts as measured) when it was that low in `settled_share` of its views,
+    or lies in a connected blob of such cells of `settled_area` m2 (0 = off). This tells a person from a thin post found a
+    second late, which stays.
+    settled_fringe > 0: also the low rim within that distance (the elevation map lowers a cell over several views).
     stats (a dict) gets 'settled' = the number of cells left out."""
     from scipy import ndimage
     d = np.load(height_npz)
@@ -218,12 +180,12 @@ def ground_evidence(height_npz, shape, info, radius, step_max, settled_views=0, 
     disk = (xx * xx + yy * yy) * res * res <= radius * radius + 1e-9
     seen = np.isfinite(lo) & np.isfinite(hi)
     full = ndimage.minimum_filter(seen.astype(np.uint8), footprint=disk, mode="constant", cval=0) == 1
-    # the heights of a `gone` cell are not compared: its last view is what left, and its lowest top can be a low reading
+    # `gone` cells: not even the lowest top is compared, it can be a low reading
     use = seen & ~gone
     top = ndimage.maximum_filter(np.where(use, hi, -np.inf), footprint=disk, mode="constant", cval=-np.inf)
     bottom = ndimage.minimum_filter(np.where(use, lo, np.inf), footprint=disk, mode="constant", cval=np.inf)
     with np.errstate(invalid="ignore"):
-        rng = np.where(np.isfinite(top) & np.isfinite(bottom), top - bottom, 0.0)      # nothing seen in reach: no claim
+        rng = np.where(np.isfinite(top) & np.isfinite(bottom), top - bottom, 0.0)
     src = dict(resolution=res, origin=[float(d["x0"]), float(d["y0"])])
     flat = _resample((full & (rng < step_max)).astype(np.int16), src, shape, info) == 1
     if whole_cell:
@@ -243,15 +205,10 @@ def merge_terrain_map(map_yaml, prior_yaml, out_stem, cap=None, log=print, stair
                       stairs_lateral_margin=None, lane_gradient=True, swath_r=None, lane_edge=None, speckle_edge_r=None, speckle_edge_len=None,
                       low_step_max=None, low_step_r=None, height_npz=None, transient_views=None, transient_share=None,
                       transient_max=None, transient_area=None, transient_fringe=None, step_whole_cell=None):
-    """Permissive global map (2026-10-29): the global planner only needs the certain walls; whether a cell is really
-    passable is decided by the live elevation when the robot gets there. So: SLAM occupied clusters up to speckle_cells
-    whose terrain prior is at most speckle_prior_max are dropped (projection noise, low clutter), registered stairs are
-    written at their full measured width (the local grid keeps its own lateral margin), and the prior stays a cost, never
-    a wall (cap)."""
-    """Write <out_stem>.pgm/.yaml; returns a dict of counts. Raises on missing inputs.
+    """Write <out_stem>.png/.yaml; returns a dict of counts. Raises on missing inputs. Permissive on purpose: the global
+    planner only needs the certain walls, the live elevation decides on the spot.
     stairs_yaml (map_stairs.yaml registered at mapping time): its segments are written at stairs_cost, over the SLAM wall
-    (the 2D projection draws flights as occupied) and over the prior (which judges risers non-drivable). Without this the
-    staircase was a wall in the global map and the planner only got through where the live terrain happened to override it.
+    (the 2D projection draws flights as occupied) and over the prior (which judges risers non-drivable).
     Numbers left None come from config/setups/haechi/stairs.yaml (terrain_map_merge section)."""
     m = config.load("terrain_map_merge")
     cap = int(m.get("cap", 89)) if cap is None else cap
@@ -281,30 +238,11 @@ def merge_terrain_map(map_yaml, prior_yaml, out_stem, cap=None, log=print, stair
     judged = prior >= 0
     merged[judged] = prior[judged]
     wall = slam >= 100
-    # A low step is not a wall (2026-12-16, docs/design.md 17.26). Mapped by walking round a platform, the 2D projection
-    # draws the 0.14 m step between the platform and its terrace as a wall: seen from the ground the step's face lies in
-    # the projection's height band (fts202: 4 % of that edge walled when mapped from on top only, 100 % after the loop; a
-    # 219-cell cluster, so not speckle, and the terrace was closed off). The prior cost cannot tell it from a real face
-    # (dropping every SLAM wall on ground the prior calls drivable removed 569 cells on 12 sim maps, 188 of them real
-    # faces). The height can: a SLAM wall cell on ground MEASURED level (flat_ground: heights all round within low_step_r,
-    # range below low_step_max) is dropped, in clusters of any size. Without terrain_height.npz (maps made before
-    # 2026-12-16, or a recorder without the 'elevation' layer) nothing changes. low_step_max 0 = off.
-    # The same heights also say where a small cluster is NOT noise: after the rule above the prior-based speckle rule still
-    # erased 1045 cells on 11 sim maps, 288 of them on real faces (the edges of a gap across a platform: ftr211 97 % of
-    # one walled in the SLAM map, 18 % after the merge), and 258 of those 288 sat in clusters touching ground with a
-    # MEASURED step (against 21 of the 617 that were truly flat). So a small cluster that touches such ground stays a wall.
-    # What stood there and left is not a wall (2026-12-17, docs/design.md 17.35). The heights above are the LAST view of
-    # each cell, and a person who follows the mapping robot is the last thing the cells on the way show: on the 1F bag map
-    # 201 of the 240 speckle cells left in front of the left staircase were kept by the "measured step" exception, beside
-    # blobs 0.3-0.8 m wide and 1.0-1.5 m high that their cells showed in 5-28 % of the views. A record made since then also
-    # holds the lowest top each cell stayed at and for how many of its views (hi_min, n_low, n_seen). Where that was at
-    # least transient_views views, and transient_share of the cell's views or a blob of transient_area, those heights are
-    # used (ground_evidence settled_views):
-    #   - the "measured step" exception only counts a step that was there when the ground was emptiest, and
-    #   - a small cluster (<= speckle_cells) on ground that was level then is dropped, whatever the prior says (where the
-    #     person stood long enough the prior reads not drivable too).
-    # Larger clusters keep the last view: one height per cell cannot tell a floor from the landing above it, and a wall
-    # is not worth that risk. Without hi_min in the record (maps made before) nothing changes. transient_views 0 = off.
+    # A low step is drawn as a wall by the 2D projection, and only the height tells it from a real face, not the prior cost
+    # (docs/design.md 17.26): a wall cell on ground MEASURED level is dropped, in clusters of any size. low_step_max 0 = off.
+    # What stood there and left is no wall either (17.35): with transient_views the steps are judged without it, and small
+    # clusters on ground that was level then are dropped whatever the prior says. Larger clusters keep the last view: one
+    # height per cell cannot tell a floor from the landing above it. transient_views 0 = off.
     n_low = n_step = n_gone = n_settled = 0
     stepped = flat_s = None
     if low_step_max > 0 and os.path.isfile(height_npz):
@@ -329,18 +267,10 @@ def merge_terrain_map(map_yaml, prior_yaml, out_stem, cap=None, log=print, stair
             log("low-step rule skipped: %s" % e)
     elif low_step_max > 0:
         log("low-step rule not applied: no %s (the mapping run saved no heights)" % os.path.basename(height_npz))
-    # 2D-projection speckle (2026-10-29, 1f live map): small occupied clusters on open floor where the terrain prior judged
-    # the ground drivable are projection noise, not walls (33 % of the floor-box occupied cells were clusters <= 8 cells,
-    # 79 % of those with prior <= 30; real walls/pillars are large clusters with the prior at cap or unjudged). They are
-    # dropped; everything else the SLAM map calls a wall stays a wall.
-    # Not speckle (2026-12-16, docs/design.md 17.25): the side face of a platform is a 1-2 cell line in the SLAM map, broken
-    # into pieces of <= 20 cells, and the cells themselves often read prior <= 60. The rule above erased them (ftr209: 408
-    # cells, the west face from 100 % to 79 % walled, a 1.0 m hole the global plan then went through). A small cluster stays
-    # a wall, whole, when a BAND of ground the terrain judged not drivable (prior > speckle_prior_max, 8-connected, at least
-    # speckle_edge_len long corner to corner) lies within speckle_edge_r of any of its cells: it stands on an edge. Two sim
-    # maps: of the erased face cells 111 -> 9 and 56 -> 8 stay erased. Short blobs of bad ground (a person's trace, clutter)
-    # do not count: with any blob the two real maps got back 46-60 % of what the rule erased, with bands >= 2 m 26-34 %.
-    # speckle_edge_r 0 = the rule as it was.
+    # Speckle: small occupied clusters on ground the prior judged drivable are projection noise. Not speckle (docs/design.md
+    # 17.25): the side face of a platform is a thin broken line too, so a small cluster stays, whole, when it is within
+    # speckle_edge_r of a BAND of not-drivable ground at least speckle_edge_len long (shorter blobs are a person's trace or
+    # clutter; speckle_edge_r 0 = off), or touches ground with a measured step.
     n_speckle = n_edge = 0
     if speckle_cells > 0:
         from scipy import ndimage
@@ -371,11 +301,9 @@ def merge_terrain_map(map_yaml, prior_yaml, out_stem, cap=None, log=print, stair
                 n_step = int((drop & keep).sum()); drop = drop & ~keep
             n_speckle = int(drop.sum()); wall = wall & ~drop
             merged[drop] = prior[drop]
-    # the mapping robot's own swath: SLAM occupied cells within swath_r of the mapping trajectory (stairs_record.npz, same
-    # folder) are projection noise / the operator (the robot walked there) -> not walls. On the 1f real map 46 such cells in
-    # 20 clusters blocked 12 % of the real route's footprint (B terrace where the robot stood 25 s); without them 2.3 %.
+    # the mapping robot walked there: occupied cells within swath_r of its trajectory are noise or the operator
     n_swath = 0
-    # mapping_path.npz (written by stairs_fit, stays with the map) or the full record while it still exists
+    # mapping_path.npz stays with the map; the full record only while it still exists
     rec = next((p for p in (os.path.join(os.path.dirname(os.path.abspath(map_yaml)), n) for n in ("mapping_path.npz", "stairs_record.npz")) if os.path.isfile(p)), "")
     if swath_r > 0 and rec:
         try:

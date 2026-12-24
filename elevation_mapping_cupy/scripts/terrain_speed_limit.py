@@ -2,30 +2,20 @@
 """Speed limit near registered flights and live drops (docs/design.md 17.5, M3). The rules: haechi_terrain/speed_rules.py.
 
 Inputs
-  TF map -> base_link          latest, read without waiting: the latest map -> odom_frame composed with the latest
-                               odom_frame -> base_link (tf2 lookup_transform_full through odom_frame), so a slow SLAM
-                               map -> odom does not age the pose. Freshness (0.25 m/s when stale): odom_frame -> base_link
-                               against tf_stale_s (0.5 s), map -> odom_frame against map_tf_stale_s (0.5 s). A static
-                               link (stamp 0) has no age: with a static odom_frame -> base_link the map -> odom_frame
-                               stamp is judged against tf_stale_s. odom_frame '' (or not between map and base_link, a
-                               WARNING once): the map -> base_link lookup, its stamp judged against tf_stale_s
-  drop_topic                   /terrain/drop_grid (terrain_grid_node, 10 Hz): cells of value 100 are live drops ('' = off:
-                               no drop_ahead, no drop_stale; haechi.launch.py blanks it with drop_guard:=false)
-  gates_topic                  /terrain/flight_gates (stairs_prior_publisher, transient local; '' = off: no flight rule).
-                               Every array replaces the gate set; a DELETEALL-only array (no stairs map) = no gates
+  TF map -> base_link  latest, never waited for, composed through odom_frame so a slow SLAM map -> odom does not age the
+                       pose. Stale = speed limited: odom_frame -> base_link against tf_stale_s, map -> odom_frame against
+                       map_tf_stale_s. odom_frame '' (or not between the two): map -> base_link against tf_stale_s
+  drop_topic           terrain_grid_node's drop grid, cells of value 100 are live drops; '' = off (no drop_ahead, no
+                       drop_stale)
+  gates_topic          stairs_prior_publisher's flight gates (transient local), every array replaces the set; '' = off
 Outputs
-  speed_limit_topic            /speed_limit (absolute name, a parameter), nav2_msgs/SpeedLimit (percentage false,
-                               speed_limit [m/s], 0.0 = no limit): only with mode true; sent when the value changes and
-                               re-sent every republish_s (0.5 s) for a restarted controller or a late subscriber. Never
-                               a limit that is not finite or is negative: the rules' guard, and a failing evaluation,
-                               send the most conservative configured limit (0.25 m/s) with a throttled WARNING
-  state_topic                  /terrain/speed_limit_state, std_msgs/String JSON {"limit": m/s, "applied": bool,
-                               "reasons": [...]} at state_rate_hz (2 Hz) whatever the mode
+  speed_limit_topic    nav2_msgs/SpeedLimit [m/s], 0.0 = no limit; only with mode true. Sent on a change and every
+                       republish_s for a restarted controller. A failing evaluation, or a limit that is negative or not
+                       finite, sends the most conservative configured limit
+  state_topic          std_msgs/String JSON {"limit": m/s, "applied": bool, "reasons": [...]} whatever the mode
 
-mode (haechi.launch.py speed_limit:=): false = the node is not started (here: it exits); log = evaluated and published on
-state_topic only, the robot's speed is untouched (default until checked on the robot); true = speed_limit_topic as well.
-Any other value counts as true (WARNING), as for drop_guard.
-The controller keeps the last limit across a reset (Nav2 fork, optimizer.cpp): if this node dies, the last limit stays.
+mode: false = the node exits; log = state_topic only, the robot's speed is untouched; true (and any other value) = limit
+applied. The controller keeps the last limit across a reset (Nav2 fork, optimizer.cpp): if this node dies, it stays.
 
   ros2 run elevation_mapping_cupy terrain_speed_limit.py --ros-args -p mode:=log
 """
@@ -49,7 +39,7 @@ from haechi_terrain.speed_rules import DEFAULTS as RULES, SpeedRules
 
 
 def _stamp(tr):
-    """Stamp [s] of a TransformStamped (0.0 = a static transform)."""
+    """[s], 0.0 = a static transform."""
     return tr.header.stamp.sec + tr.header.stamp.nanosec * 1e-9
 
 
@@ -74,7 +64,7 @@ class TerrainSpeedLimit(Node):
         self.map_frame, self.base_frame = str(g("map_frame", "map")), str(g("base_frame", "base_link"))
         self.odom_frame = str(g("odom_frame", "odom_2d"))
         drop_topic, gates_topic = str(g("drop_topic", "/terrain/drop_grid")), str(g("gates_topic", "/terrain/flight_gates"))
-        limit_topic = str(g("speed_limit_topic", "/speed_limit"))      # absolute: the controller's topic, whatever our namespace
+        limit_topic = str(g("speed_limit_topic", "/speed_limit"))      # absolute: the controller's topic
         rules = {k: g(k, v) for k, v in RULES.items()}
         self.rules = SpeedRules(drop_input=bool(drop_topic), **rules)      # bad numbers stop the node here, at start
         self.republish_s = float(g("republish_s", 0.5))
@@ -86,7 +76,7 @@ class TerrainSpeedLimit(Node):
         self.tf = tf2_ros.Buffer()
         self.tfl = tf2_ros.TransformListener(self.tf, self)
         if drop_topic:
-            # best effort depth 1 matches the drop grid publisher whether it is reliable or not; a late grid is replaced
+            # best effort matches a reliable and a best effort publisher; depth 1: a late grid is replaced
             self.create_subscription(OccupancyGrid, drop_topic, self.on_drop, QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
         if gates_topic:
             tl = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -106,10 +96,9 @@ class TerrainSpeedLimit(Node):
         if key not in self.warned:
             self.warned.add(key); self.get_logger().warn(msg)
 
-    # ---------------------------------------------------------------- inputs
     def pose(self):
-        """(x, y, yaw, stamp, map_stamp) of base_link in the map frame (latest transforms, no wait) or None; stamp is the
-        odom_frame -> base_link stamp, map_stamp the map -> odom_frame stamp or None (module docstring)."""
+        """(x, y, yaw, stamp, map_stamp) of base_link in the map frame or None; stamp: odom_frame -> base_link, map_stamp:
+        map -> odom_frame or None."""
         latest = rclpy.time.Time()
         if self.odom_frame:
             try:
@@ -134,13 +123,12 @@ class TerrainSpeedLimit(Node):
 
     def on_drop(self, m):
         if m.header.frame_id and m.header.frame_id != self.map_frame:
-            # a grid in another frame cannot be placed: ignored, so drop_stale limits the speed after drop_stale_s
+            # fail-safe: an ignored grid (also a malformed one below) ages into drop_stale, which limits the speed
             self.warn_once("drop_frame", "drop grid in frame '%s', not '%s': ignored" % (m.header.frame_id, self.map_frame))
             return
         try:
             a = np.asarray(m.data, np.int8).reshape(m.info.height, m.info.width)
         except ValueError:
-            # a malformed grid is ignored like one in another frame: the last good grid ages into drop_stale
             self.warn_once("drop_shape", "drop grid of %d cells is not %d x %d: ignored" % (len(m.data), m.info.width, m.info.height))
             return
         i, j = np.nonzero(a == 100)
@@ -151,12 +139,11 @@ class TerrainSpeedLimit(Node):
         self.gates, n_gate, dropped = gates_mod.gates_from_markers(ma.markers, self.map_frame)
         for key, msg in dropped:
             self.warn_once(key, msg)
-        counts = (len(self.gates), n_gate)              # the publisher re-sends at 1 Hz: log a change only
+        counts = (len(self.gates), n_gate)              # re-sent at 1 Hz: log a change only
         if counts != getattr(self, "_gate_counts", None):
             self._gate_counts = counts
             self.get_logger().info("flight gates: %d valid of %d markers" % counts)
 
-    # ---------------------------------------------------------------- outputs
     def tick(self):
         now = self.now_s()
         try:
@@ -195,7 +182,7 @@ def main():
     finally:
         try:
             n.destroy_node(); rclpy.shutdown()
-        except BaseException:   # a second SIGINT from launch lands here; nothing left to do
+        except BaseException:   # a second SIGINT from launch lands here
             pass
 
 

@@ -107,7 +107,7 @@ class ElevationMappingNode(Node):
         self.register_timers()
         self.register_services()
         self._last_t = None
-        self._last_fused_t = None      # stamp of the last point cloud that went into the map
+        self._last_fused_t = None
 
     def initialize_elevation_mapping(self) -> None:
         self.param.update()
@@ -179,11 +179,9 @@ class ElevationMappingNode(Node):
         self._leg_ring = ring if len(ring) == 3 and max(ring) > 0.0 and self._body_box is not None else None
         self._leg_rise = float(self.get_parameter('leg_rise').value)
         self._legs_cut = 0
-        # Overhead structure seen from a higher level (docs/design.md 17.36, haechi_terrain/ceiling.py): with the
-        # heights the mapping run recorded next to ground_prior (<dir>/terrain_height.npz), a point more than
-        # ceiling_clear [m] above the known ground under it is dropped before fusion. 0 = off (the default). A point no
-        # more than ceiling_own [m] above the surface the robot stands on (sensor z - sensor_height) is always kept:
-        # the record holds one height per cell, and under an upper floor it can be the lower one.
+        # Overhead structure (docs/design.md 17.36): a point more than ceiling_clear [m] above the recorded ground
+        # (terrain_height.npz next to ground_prior) is dropped before fusion, 0 = off. Points up to ceiling_own [m] above
+        # the robot's standing level are always kept: under an upper floor the one recorded height can be the lower one.
         for name, default in (("ground_prior", ""), ("ceiling_clear", 0.0), ("ceiling_reach", 0.2), ("ceiling_own", 0.5)):
             if not self.has_parameter(name):
                 self.declare_parameter(name, default)
@@ -498,10 +496,8 @@ class ElevationMappingNode(Node):
             return
         gm = GridMap()
         gm.header.frame_id = self.map_frame
-        # The stamp says how fresh the GEOMETRY is: the last point cloud that was fused. _last_t also moves with camera
-        # frames and with clouds dropped for want of a transform, so a map frozen by a dead lidar or a lost TF kept
-        # a fresh stamp (terrain_grid_node's drop_input_timeout reads it; safety review 2026-12-10).
-        # Before the first fused cloud the map holds no measurement at all: the stamp stays zero, which reads as stale.
+        # Not _last_t: it also moves with camera frames and dropped clouds, so a map frozen by a dead lidar or lost TF would
+        # look fresh to terrain_grid_node's drop_input_timeout. Before the first fused cloud the stamp stays 0 = stale.
         if self._last_fused_t is not None:
             gm.header.stamp = self._last_fused_t
         gm.info.resolution = self._map.resolution
@@ -795,8 +791,6 @@ class ElevationMappingNode(Node):
         return pts[keep]
 
     def _cut_ceiling(self, pts: np.ndarray, R: np.ndarray, t_np: np.ndarray) -> np.ndarray:
-        """Drop the points that are more than ceiling_clear above the recorded ground under them and more than
-        ceiling_own above the surface the robot stands on (17.36)."""
         keep = self._ceiling.keep_mask(pts @ R.T + t_np, *self._ground, self._ceiling_clear,
                                        stand_z=float(t_np[2]) - self._sensor_height, own=self._ceiling_own)
         dropped = int(keep.size - np.count_nonzero(keep))
@@ -879,9 +873,8 @@ class ElevationMappingNode(Node):
 
         The lidars never see under the body, so those cells kept whatever hit them last (leg returns, LIO-init
         noise) and the robot's own footprint read as a 0.3-0.6 m step. The robot IS standing there: write the
-        plane of the body through sensor z - sensor_height (haechi_terrain.body_prior: tilted with the body, flat on
-        level ground) with a small variance, overwriting the stale value. Variance is kept above the floor so a later
-        proper measurement (after the robot moved on) still updates the cell.
+        body's plane (tilted with it) through sensor z - sensor_height. The variance is small but above the floor, so
+        a later proper measurement still updates the cell.
         """
         import cupy as cp
         from haechi_terrain.body_prior import plane_heights

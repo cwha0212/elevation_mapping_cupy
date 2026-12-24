@@ -1,35 +1,24 @@
 #!/usr/bin/env python3
 """Record the terrain analysis during MAPPING and save it as a terrain PRIOR for the elevation navigation stack.
 
-While the robot maps, the rolling terrain grid map (/elevation_mapping_node/elevation_map_terrain, 10 m window) is
-accumulated on a global grid that grows as the robot moves. For every cell the recorder keeps the last drivability and
-elevation and two counters: how often the cell was observed (n_obs) and how often it was judged non-drivable (n_bad,
-drivability < bad_below). On save it writes
-  <out_dir>/terrain_prior.npz          x0, y0, res, elevation, drivability, n_obs, n_bad  (same keys as elevation_stitch.py)
-  <out_dir>/map_terrain_prior.pgm/yaml mode scale, 0..100 = cost; 205 = unknown   -> terrain_global_node prior_file
-  <out_dir>/terrain_height.npz         x0, y0, res, lo, hi (float16, NaN = not measured): per cell the lowest and the highest
-                                       height of the last view. Stays with the map (NAVI deletes terrain_prior.npz); the
-                                       map_terrain merge reads it to tell a low step from a wall (docs/design.md 17.26).
-                                       Needs the 'elevation' layer on the topic (haechi.launch.py adds it with prior_record).
-                                       hi_min, n_low, n_seen (2026-12-17, design.md 17.35): the lowest top each cell
-                                       stayed at (5 views in a row), for how many views, out of how many with a height
-                                       (haechi_terrain.terrain_map.track_lowest_top). The last view of a cell is whoever
-                                       walked behind the robot; the merge judges such a cell by hi_min.
-The pgm uses the temporal-vote rule of terrain_map_bake.py (council 2026-10-21): a cell needs min_obs observations;
-bad in >= vote_frac of its views -> graded cost (free_above 0.6 -> 0, lethal_below 0.2 -> max) capped at cap (89, never a
-wall); bad in fewer views -> cost scaled by the vote share, at most minority_cap (60); drivable -> 0. Everything else is
-unknown and terrain_global_node falls back to /map there. Lethal is never baked: that is the live terrain's and /scan's job.
-Only cells within judge_radius (4 m) of the map centre (= the robot) are counted: the outer ring of the rolling map is
-seen at grazing angles once every ~100 frames and read as non-drivable, which a standing robot would bake into a cost ring
-(dev02 2026-10-21: 4.5-5 m valid in 1 % of frames, 74-100 % bad votes). While driving, every cell passes through the disc.
+The rolling terrain grid map (10 m window) is accumulated on a growing global grid: per cell the last drivability and
+elevation, how often it was observed (n_obs) and judged non-drivable (n_bad, drivability < bad_below). A save writes
+  <out_dir>/terrain_prior.npz           x0, y0, res, elevation, drivability, n_obs, n_bad (same keys as elevation_stitch.py)
+  <out_dir>/map_terrain_prior.pgm/yaml  mode scale, 0..100 = cost, 205 = unknown; terrain_global_node's prior_file
+  <out_dir>/terrain_height.npz          x0, y0, res and per cell (NaN = not measured) lo, hi: lowest and highest height of
+                                        the last view (docs/design.md 17.26); hi_min, n_low, n_seen: the lowest top the
+                                        cell stayed at, for how many views, out of how many (design.md 17.35), because the
+                                        last view may be a person walking behind the robot. Read by the map_terrain merge;
+                                        needs the 'elevation' layer on the topic (haechi.launch.py: prior_record)
+Vote rule of the pgm (as terrain_map_bake.py): at least min_obs observations; bad in >= vote_frac of them -> graded cost
+(free_above -> 0, lethal_below -> max) up to cap; bad in fewer -> scaled by the vote share, up to minority_cap; the rest is
+unknown (/map decides). Lethal is never baked: that is the live terrain's and /scan's job.
+judge_radius [m]: only cells this close to the map centre (= the robot) count: the outer ring is seen at grazing angles and
+reads as non-drivable, which a standing robot would bake into a cost ring.
 
-Save: Trigger service ~/save, and automatically on shutdown (SIGINT from the orchestrator's mapping stop) when
-save_on_shutdown is true. Subscribes best-effort: the 1 MB GridMap at 10 Hz overflows reliable readers on the board.
-
-2D map: when merge_map is true and <out_dir>/map.yaml exists at save time (out_dir = the NAVI map folder, whose map.pgm
-laserMapping writes at mapping shutdown), terrain_map_merge.py is run on the saved prior and writes map_terrain.png/yaml
-on the map.yaml geometry (SLAM walls 100 + terrain cost capped, never a wall). If map.yaml is not there yet, run
-`terrain_map_merge.py <map_dir>` afterwards.
+Saves on ~/save (Trigger) and, with save_on_shutdown, on SIGINT. Subscribes best-effort: the 1 MB GridMap at 10 Hz overflows
+reliable readers on the board. With merge_map the save also writes map_terrain.png/yaml if merge_map_yaml is already in
+out_dir; otherwise run `terrain_map_merge.py <map_dir>` afterwards.
 """
 import os
 import signal
@@ -51,8 +40,8 @@ class PriorRecorder(Node):
         self.declare_parameter("topic", "/elevation_mapping_node/elevation_map_terrain")
         self.declare_parameter("out_dir", os.path.expanduser("~/terrain_prior"))
         self.declare_parameter("res", 0.1)
-        self.declare_parameter("grow_m", 50.0)          # grid grows by this much whenever a window falls outside
-        self.declare_parameter("bad_below", 0.4)        # drivability below this counts as a 'bad' view
+        self.declare_parameter("grow_m", 50.0)          # grid grows by this much [m] whenever a window falls outside
+        self.declare_parameter("bad_below", 0.4)
         self.declare_parameter("min_obs", 10)
         self.declare_parameter("vote_frac", 0.5)
         self.declare_parameter("free_above", 0.6)
@@ -60,9 +49,9 @@ class PriorRecorder(Node):
         self.declare_parameter("cap", 89)
         self.declare_parameter("minority_cap", 60)
         self.declare_parameter("save_on_shutdown", True)
-        self.declare_parameter("judge_radius", 4.0)   # m from the map centre; 0 = count the whole window
-        self.declare_parameter("merge_map", True)          # also write map_terrain.* when <out_dir>/map.yaml exists
-        self.declare_parameter("merge_map_yaml", "map.yaml")  # the SLAM 2D map file in out_dir to merge onto
+        self.declare_parameter("judge_radius", 4.0)   # 0 = count the whole window
+        self.declare_parameter("merge_map", True)
+        self.declare_parameter("merge_map_yaml", "map.yaml")
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.out_dir, self.res, self.grow = str(g("out_dir")), float(g("res")), float(g("grow_m"))
         self.bad_below, self.min_obs, self.vote = float(g("bad_below")), int(g("min_obs")), float(g("vote_frac"))
@@ -70,8 +59,8 @@ class PriorRecorder(Node):
         self.judge_radius = float(g("judge_radius"))
         self.x0 = self.y0 = None; self.W = self.H = 0
         self.drv = self.elev = self.n_obs = self.n_bad = None
-        self.lo = self.hi = None                         # lowest / highest height per cell in its last view
-        self.hi_min = self.n_low = self.n_seen = None    # the lowest top the cell stayed at, for how many views, of how many
+        self.lo = self.hi = None
+        self.hi_min = self.n_low = self.n_seen = None
         self.run = self.n_run = None                     # working state of track_lowest_top (not saved)
         self.n = 0; self.t0 = time.time(); self.saved = False
         qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -80,7 +69,6 @@ class PriorRecorder(Node):
         self.get_logger().info("recording %s -> %s (res %.2f m, vote %.0f%% of >= %d views, cap %d, judge_radius %.1f m)" % (
             g("topic"), self.out_dir, self.res, 100 * self.vote, self.min_obs, self.cap, self.judge_radius))
 
-    # ---- grid that grows ----
     def _ensure(self, xmin, xmax, ymin, ymax):
         if self.x0 is None:
             self.x0 = np.floor((xmin - self.grow / 2) / self.res) * self.res; self.y0 = np.floor((ymin - self.grow / 2) / self.res) * self.res
@@ -126,15 +114,14 @@ class PriorRecorder(Node):
         if elev is not None:
             ev = valid & np.isfinite(elev); self.elev[gi[ev], gj[ev]] = elev[ev]
             if ev.any():
-                # the topic is finer than this grid (0.05 m against 0.1 m): keep the lowest and the highest of the
-                # cells that fall into one, from this view only (a newer view replaces an older one)
+                # the topic is finer than this grid: lowest and highest of the cells that fall into one, this view only
                 i_, j_, e_ = gi[ev], gj[ev], elev[ev]; i0, j0 = int(i_.min()), int(j_.min())
                 lo = np.full((int(i_.max()) - i0 + 1, int(j_.max()) - j0 + 1), np.inf, np.float32); hi = -lo
                 np.minimum.at(lo, (i_ - i0, j_ - j0), e_); np.maximum.at(hi, (i_ - i0, j_ - j0), e_)
                 k = np.isfinite(lo)
                 self.lo[i0:i0 + lo.shape[0], j0:j0 + lo.shape[1]][k] = lo[k]
                 self.hi[i0:i0 + lo.shape[0], j0:j0 + lo.shape[1]][k] = hi[k]
-                # ... and what the cell looked like when it was emptiest (views, not basic slices: both are written in place)
+                # basic slices: track_lowest_top writes into the arrays in place
                 w_ = (slice(i0, i0 + lo.shape[0]), slice(j0, j0 + lo.shape[1]))
                 track_lowest_top(self.hi_min[w_], self.n_low[w_], self.n_seen[w_], self.run[w_], self.n_run[w_], hi, k)
         self.n_obs[gi[valid], gj[valid]] += 1
@@ -143,9 +130,8 @@ class PriorRecorder(Node):
         if self.n % 100 == 0:
             self.get_logger().info("maps %d, observed cells %d, %.0fs" % (self.n, int((self.n_obs > 0).sum()), time.time() - self.t0))
 
-    # ---- bake + save ----
     def bake(self):
-        """cost grid (int16, -1 unknown) from the vote counters: the terrain_map_bake.py 'voted prior' rule."""
+        """Cost grid (int16, -1 unknown) by the vote rule of the module docstring; keep in step with terrain_map_bake.py."""
         nobs = self.n_obs.astype(np.float32); frac = np.where(nobs > 0, self.n_bad / np.maximum(nobs, 1), 0.0)
         graded = np.clip((self.free - np.nan_to_num(self.drv, nan=1.0)) / (self.free - self.lethal), 0, 1) * 99.0
         cost = np.full(self.drv.shape, -1, np.int16)
@@ -174,7 +160,7 @@ class PriorRecorder(Node):
         from PIL import Image
         Image.fromarray(img[::-1]).save(os.path.join(self.out_dir, "map_terrain_prior.pgm"))
         with open(os.path.join(self.out_dir, "map_terrain_prior.yaml"), "w") as f:
-            # thresholds as in terrain_map_merge.py: map_server (mode scale) then returns the cost (0.65 would make cost >= 65 a wall)
+            # occupied_thresh as in terrain_map_merge.py: 0.65 would make map_server turn cost >= 65 into a wall
             f.write("image: map_terrain_prior.pgm\nmode: scale\nresolution: %.3f\norigin:\n- %.4f\n- %.4f\n- 0.0\nnegate: 0\noccupied_thresh: 0.995\nfree_thresh: 0.005\n" % (self.res, self.x0, self.y0))
         msg = "prior saved to %s: %dx%d @ %.2f m, %d maps, %d cells judged, %d with cost (%d at cap), %d with height" % (
             self.out_dir, self.W, self.H, self.res, self.n, int(k.sum()), int((cost > 0).sum()), int((cost >= self.cap).sum()), n_h)
@@ -183,7 +169,7 @@ class PriorRecorder(Node):
         return True, msg
 
     def _merge_map(self):
-        """map_terrain.png/yaml on the SLAM map geometry (haechi_terrain.terrain_map), if map.yaml is there."""
+        """Returns the text to append to the save message; a failure is reported there, never raised."""
         if not self.get_parameter("merge_map").value:
             return ""
         map_yaml = os.path.join(self.out_dir, str(self.get_parameter("merge_map_yaml").value))
@@ -211,9 +197,7 @@ def main():
         pass
     finally:
         if n.get_parameter("save_on_shutdown").value:
-            # ros2 launch forwards its own SIGINT to every node after a Ctrl-C / group signal already hit us, and
-            # SIGTERMs after sigterm_timeout: either one used to abort the save mid-write (KeyboardInterrupt in
-            # savez, measured 2026-11-19). The save is the whole point of shutting down, so let it finish.
+            # ros2 launch sends a second SIGINT, then SIGTERM after sigterm_timeout: neither may abort the save mid-write
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             try:
@@ -222,7 +206,7 @@ def main():
                 print("terrain_prior_recorder: save failed: %s" % e)
     try:
         n.destroy_node(); rclpy.shutdown()
-    except BaseException:                       # a second SIGINT from launch lands here; nothing left to do
+    except BaseException:                       # a second SIGINT from launch lands here
         pass
 
 

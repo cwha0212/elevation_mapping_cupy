@@ -1,46 +1,29 @@
 """Flight gates (docs/design.md 17.6.2): where the navigation stack enters and leaves every registered flight.
 
-stairs_prior_publisher sends them on /terrain/flight_gates (gates_topic); the Nav2 fork (LevelRoutePlanner,
-LaneAlignCritic, tools/lane_gates.hpp) and terrain_speed_limit read them. Plain python + numpy, no ROS.
+Sent by stairs_prior_publisher on /terrain/flight_gates, read by the Nav2 fork (LevelRoutePlanner, LaneAlignCritic,
+tools/lane_gates.hpp) and terrain_speed_limit: a change of the marker format or its checks goes into the C++ side too.
 
-Flight frame (per registered flight of map_stairs.yaml / stairs.json, map frame):
-  a = axis normalised (uphill: merge_traversals orders every walk bottom -> top), n = (-a_y, a_x) (= the flight's lat;
-      a file whose lat points the other way has its l_lo / l_hi mirrored into this frame)
+Flight frame (map frame):
+  a = axis normalised (uphill), n = (-a_y, a_x) (l_lo / l_hi are mirrored for a file whose lat points the other way)
   s_F = s0 (first riser), s_H = s0 + (n - 1) tread + 0.20 (stairs_raster.s_end), L = s_H - s_F
-  lane [la, lb], the drop lane's rule: source 'trajectory' -> [max(l_lo, -traj_half), min(l_hi, traj_half)],
+  lane [la, lb] as the drop lane: source 'trajectory' -> [max(l_lo, -traj_half), min(l_hi, traj_half)],
        otherwise [l_lo + lane_inset, l_hi - lane_inset]
-  line l* = clamp(0, la + clear, lb - clear); (la + lb) / 2 when la + clear > lb - clear. l = 0 is the walked line (p0 is
-       where the walk started), so the robot crosses where it walked unless that is within `clear` of the lane's edge
-  staging distances db (before F) and dt (beyond H): `stage` (1.6 m, the body length); `stage_inner` (0.10 m) at an inner
-       end: the top of flight k and the foot of flight k+1 when they are neighbours in z (z_bot) within one staircase
-       and |H_k - F_k+1| <= max_landing (xy), and both tops of a hump (top_to)
-       An L-landing is the exception (17.32): when the two axes are 45 deg or more from parallel and the corner C of the
-       two crossing lines (H_k + a_k t = F_k+1 - a_k+1 u) lies `corner_min` (1.0 m) or more beyond both ends, the inner
-       ends stage up to that corner, dt_k = min(stage, t), db_k+1 = min(stage, u). With 0.10 m the path came onto the
-       next flight diagonally and the critic's corridor (staging + 0.5 m) started behind the 0.98 m at which the
-       footprint guard wants the body lined up: nothing turned the body in between and the robot went back and forth
-       on the landing (cxn402: 178 s). corner_min is that 0.98 m (footprint radius 0.88 + margin 0.10) rounded up: a
-       corner nearer to an end is no place to turn at, and the planner tries shorter wait points only from 0.95 m up.
-       A straight run, a U-turn and a landing with a nearer corner keep stage_inner
+  line l* = clamp(0, la + clear, lb - clear), the lane's middle when it is too narrow; l = 0 is the walked line
+  staging distances db (before F) and dt (beyond H): `stage`; `stage_inner` at an inner end (neighbours in z within one
+       staircase and |H_k - F_k+1| <= max_landing, both tops of a hump).
+       L-landing (17.32): axes 45 deg or more from parallel and the corner of the two crossing lines `corner_min` or more
+       beyond both ends -> the inner ends stage up to that corner, or nothing turns the body between the two flights
   points F = p0 + a s_F + n l*, H = p0 + a s_H + n l*, B = F - a db, T = H + a dt
-
-A flight gets no gate (compute_gates lists it in `rejected` with the reason) when a value is missing or not finite, the
-axis has length 0, n < 1 or not an integer, tread < 0, z_top < z_bot, its width is empty, the walked line l = 0 lies
-outside its width (a registration that does not hold the walk it came from) or its lane is empty.
 
 Marker (one visualization_msgs/Marker per gate in a MarkerArray; frame map, transient-local reliable depth 1, re-sent at
 1 Hz): ns "flight_gates", id = flight index (0-based, file order), type LINE_STRIP, scale.x 0.05,
   points [B, F, H, T] with z = z_bot, z_bot, z_top, z_top,
   text "v=1 kind=<stairs|ramp> src=<points|trajectory> zl=<l_hi - l*> zr=<l* - l_lo> ll=<lb - l*> lr=<l* - la> db=<m> dt=<m>"
-  (format_text: the keys in this order, single spaces, values with 3 decimals).
-Without gates (no stairs map file, or a file without flights) the publisher sends an array of one DELETEALL marker
-(action 3) every second instead: every array replaces the reader's whole gate set, so an earlier map's gates go away.
+  (keys in this order, single spaces, 3 decimals).
+Every array replaces the reader's whole gate set; without gates it is one DELETEALL marker.
 
-Receiver (gate_from_marker; the C++ side applies the same checks): v = 1, 4 points, every value finite, zl, zr, ll, lr
->= 0, |H - F| >= 0.2 m (xy); a gate failing one is dropped on its own. Coordinates of a point p: a = (H - F) / |H - F|,
-n = (-a_y, a_x), s = (p - F).a, l = (p - F).n; the flight's zone (its body) is s in [0, L], l in [-zr, zl].
-gates_from_markers applies this to a whole MarkerArray: only markers of ns "flight_gates" with action ADD are gate
-markers; a DELETEALL, a DELETE or another namespace is skipped without a word (a DELETEALL-only array = no gates).
+Receiver: v = 1, 4 points, every value finite, zl, zr, ll, lr >= 0, |H - F| >= 0.2 m (xy); a gate failing one is dropped on
+its own. With a = (H - F) / |H - F|: s = (p - F).a, l = (p - F).n; the flight's zone is s in [0, L], l in [-zr, zl].
 """
 import math
 
@@ -51,10 +34,10 @@ VERSION = "1"
 KINDS = ("stairs", "ramp")
 SOURCES = ("points", "trajectory")
 NUM_KEYS = ("zl", "zr", "ll", "lr", "db", "dt")
-MIN_LENGTH = 0.20     # |H - F| of the shortest flight (one riser + 0.20 m) [m]
-MARKER_ADD = 0        # visualization_msgs/Marker ADD (= MODIFY); DELETE 2 and DELETEALL 3 carry no gate
-CORNER_MIN_SIN = math.sin(math.radians(45.0))   # two flights around one landing turn a corner from this angle on
-CORNER_MIN = 1.0      # ... and only a corner this far beyond both flight ends is staged to (the body's turning reach) [m]
+MIN_LENGTH = 0.20     # |H - F| of the shortest flight, one riser [m]
+MARKER_ADD = 0        # visualization_msgs/Marker ADD
+CORNER_MIN_SIN = math.sin(math.radians(45.0))
+CORNER_MIN = 1.0      # [m] the body's turning reach: footprint radius 0.88 + guard margin 0.10, rounded up
 
 
 def _rot90(a):
@@ -62,7 +45,7 @@ def _rot90(a):
 
 
 def _z_order(f):
-    """Sort key of a flight in its staircase: z_bot, unusable values last."""
+    """Sort key: z_bot, unusable values last."""
     try:
         z = float(f.get("z_bot"))
     except (TypeError, ValueError):
@@ -71,7 +54,7 @@ def _z_order(f):
 
 
 def _frame(f, lane_inset, traj_half, clear):
-    """One flight -> its gate geometry without the staging distances. ValueError (the reason) when it cannot have one."""
+    """Gate geometry without the staging distances. ValueError (the reason) when the flight cannot have a gate."""
     try:
         p0 = np.array(f["p0"], float)[:2]
         ax = np.array(f["axis"], float)[:2]
@@ -111,9 +94,8 @@ def _frame(f, lane_inset, traj_half, clear):
 
 
 def _corner(gi, gj):
-    """The corner of the landing between flight i (below) and flight j (above): how far beyond H_i (along a_i) and how
-    far before F_j (along -a_j) the two crossing lines meet, (t, u) with H_i + a_i t = F_j - a_j u. None when the axes are
-    within 45 deg of parallel (a straight run, a U-turn: the lines meet nowhere near the landing)."""
+    """(t, u) [m] where the lines of flight i (below) and j (above) meet: H_i + a_i t = F_j - a_j u. None when the axes are
+    within 45 deg of parallel."""
     ai, aj = gi["a"], gj["a"]
     cr = float(ai[0] * aj[1] - ai[1] * aj[0])
     if abs(cr) < CORNER_MIN_SIN:
@@ -138,10 +120,10 @@ def compute_gates(flights, staircases, stage=1.6, stage_inner=0.10, clear=0.41, 
     for sc in staircases or []:
         ids = sorted((k - 1 for k in sc.get("flights", []) if isinstance(k, int) and 1 <= k <= len(flights)),
                      key=lambda k: (_z_order(flights[k]), k))
-        for i, j in zip(ids, ids[1:]):            # neighbours in z; a flight without a gate breaks the pair
+        for i, j in zip(ids, ids[1:]):            # a flight without a gate breaks the pair
             if i in geo and j in geo and np.linalg.norm(geo[i]["H"] - geo[j]["F"]) <= max_landing:
                 corner = _corner(geo[i], geo[j])
-                if corner is not None and min(corner) >= max(corner_min, stage_inner) - 1e-6:       # an L-landing: up to its corner
+                if corner is not None and min(corner) >= max(corner_min, stage_inner) - 1e-6:       # an L-landing
                     dt[i], db[j] = min(float(stage), corner[0]), min(float(stage), corner[1])
                 else:
                     dt[i] = db[j] = float(stage_inner)
@@ -158,7 +140,7 @@ def compute_gates(flights, staircases, stage=1.6, stage_inner=0.10, clear=0.41, 
 
 
 def marker_points(g):
-    """[B, F, H, T] as (x, y, z) with z = z_bot, z_bot, z_top, z_top."""
+    """[B, F, H, T] as (x, y, z)."""
     return [(float(p[0]), float(p[1]), float(z)) for p, z in
             ((g["B"], g["z_bot"]), (g["F"], g["z_bot"]), (g["H"], g["z_top"]), (g["T"], g["z_top"]))]
 
@@ -168,8 +150,7 @@ def format_text(g):
 
 
 def parse_text(text):
-    """Gate marker text -> dict(v, kind, src, zl, zr, ll, lr, db, dt). ValueError on a wrong version, a missing or
-    malformed key, a value that is not finite or a negative zl / zr / ll / lr."""
+    """dict(v, kind, src, zl, zr, ll, lr, db, dt); ValueError when a receiver check fails."""
     kv = {}
     for tok in str(text).split():
         k, sep, v = tok.partition("=")
@@ -195,8 +176,8 @@ def parse_text(text):
 
 
 def gate_from_marker(text, points):
-    """Receiver side: marker text + its 4 points ((x, y[, z]) each) -> gate dict (parse_text keys + B, F, H, T xy, z_bot,
-    z_top, a, n, L). ValueError when the gate is to be dropped (module docstring)."""
+    """4 points ((x, y[, z]) each) -> gate dict (parse_text keys + B, F, H, T xy, z_bot, z_top, a, n, L). ValueError when the
+    gate is to be dropped."""
     g = parse_text(text)
     P = np.asarray(points, float)
     if P.ndim != 2 or P.shape[0] != 4 or P.shape[1] not in (2, 3):
@@ -214,12 +195,9 @@ def gate_from_marker(text, points):
 
 
 def gates_from_markers(markers, frame):
-    """Receiver side of one gates MarkerArray: its markers (duck-typed visualization_msgs/Marker: ns, id, action,
-    header.frame_id, text, points with x, y, z) -> (gates, n_gate_markers, dropped).
-    Gate markers are those of ns NS with action ADD; every other marker (DELETEALL, DELETE, another namespace) is skipped
-    without a word and not counted, so a DELETEALL-only array gives ([], 0, []). A gate marker in a frame other than
-    `frame` (an empty frame_id counts as `frame`) or failing gate_from_marker is dropped on its own:
-    dropped = [(key, message)], the key naming the warning so that a reader warns once per key."""
+    """One gates MarkerArray (duck-typed) -> (gates, n_gate_markers, dropped). Markers of another ns or action are skipped and
+    not counted: a DELETEALL-only array gives ([], 0, []). A gate in a frame other than `frame` (an empty frame_id counts
+    as `frame`) or failing gate_from_marker goes to dropped = [(key, message)]; the key lets a reader warn once."""
     out, n, dropped = [], 0, []
     for mk in markers:
         if mk.ns != NS or mk.action != MARKER_ADD:
@@ -237,22 +215,20 @@ def gates_from_markers(markers, frame):
 
 
 def to_sl(g, x, y):
-    """(s, l) of the point (x, y) in the gate's frame (origin F)."""
+    """(s, l) in the gate's frame (origin F)."""
     d = np.array([x, y], float) - g["F"]
     return float(d @ g["a"]), float(d @ g["n"])
 
 
 def in_zone(g, x, y, s_pad=0.0, l_pad=0.0):
-    """(x, y) within s in [-s_pad, L + s_pad], l in [-zr - l_pad, zl + l_pad]."""
+    """Bounds included."""
     s, l = to_sl(g, x, y)
     return -s_pad <= s <= g["L"] + s_pad and -g["zr"] - l_pad <= l <= g["zl"] + l_pad
 
 
 def box_in_zone(g, x, y, yaw, box, s_pad=0.0, l_pad=0.0, eps=0.0):
-    """in_zone for a box instead of a point: True when the box (x_min, x_max, y_min, y_max in the frame of the pose
-    x, y, yaw; a robot's footprint around base_link) overlaps s in [-s_pad, L + s_pad], l in [-zr - l_pad, zl + l_pad],
-    i.e. some point of the box lies within s_pad of the zone along the flight and within l_pad beside it. Separating
-    axis test of the two rectangles (the four edge normals), with eps of slack on every axis: touching counts."""
+    """True when the box (x_min, x_max, y_min, y_max in the frame of the pose x, y, yaw) overlaps the zone widened by s_pad
+    and l_pad (separating axis test); touching counts, within eps [m]."""
     bx0, bx1, by0, by1 = (float(v) for v in box)
     s_lo, s_hi = -float(s_pad), g["L"] + float(s_pad)
     l_lo, l_hi = -g["zr"] - float(l_pad), g["zl"] + float(l_pad)

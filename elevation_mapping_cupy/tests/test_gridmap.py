@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""haechi_terrain/gridmap.py: numpy only, no ROS.
-
-  cd elevation_mapping_cupy && python3 -m unittest discover -s tests -v
-"""
+"""haechi_terrain/gridmap.py: numpy only, no ROS."""
 import os
 import sys
 import unittest
@@ -10,7 +7,7 @@ from types import SimpleNamespace as NS
 
 import numpy as np
 
-# the source tree first: an installed (older) haechi_terrain on PYTHONPATH must not shadow the code under test
+# source tree first: an installed (older) haechi_terrain must not shadow the code under test
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from haechi_terrain import gridmap  # noqa: E402

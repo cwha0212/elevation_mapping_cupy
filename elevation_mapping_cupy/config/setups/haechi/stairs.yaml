@@ -1,19 +1,8 @@
-# The stairs pipeline's numbers, in ONE place (2026-11-03). haechi.launch.py hands this file to the nodes as a ROS
-# parameter file (a value here is the node's default; a launch argument still overrides what it names) and reads the
-# terrain_grid_node section for the C++ node. The plain-python parts (haechi_terrain.stairs_fit / terrain_map) read the
-# stairs_fit / terrain_map_merge sections through haechi_terrain.config. HAECHI_STAIRS_YAML=<file> points everything at
-# another copy. Every top-level key must look like a node with ros__parameters (rcl's parser refuses anything else).
-#
-# Mapping (prior_record:=true stairs_record:=true)   stairs_prior_recorder -> stairs_fit -> map_stairs.yaml, map_terrain.*
-#                                                    (stairs flights AND ramp lanes: every slope the robot walked)
-# Navigation (stairs:=true stairs_map:=<map>/map_stairs.yaml)   stairs_prior_publisher -> terrain_grid_node (stairs_cost),
-#                                                              stairs_scan_filter (/scan -> /scan_nav), stairs_reclear
-# Drop guard (drop_guard:=true|log, docs/design.md)   terrain_grid_node drop_*, terrain_global_node (drop memory),
-#                                                    stairs_prior_publisher lane_topic (registered flights' full width)
-# Crossing levels (docs/design.md 17)   stairs_prior_publisher gates_topic (passive data for the Nav2 fork),
-#                                       terrain_speed_limit (speed_limit:=false|log|true)
+# Stairs pipeline parameters (docs/design.md). A launch argument overrides the value it names;
+# HAECHI_STAIRS_YAML=<file> points every reader at another copy.
+# Every top-level key must look like a node with ros__parameters, also the non-node sections: rcl refuses anything else.
 
-# ---- mapping: record the trajectory + accumulated 5 cm voxels while the operator drives
+# mapping (prior_record:=true stairs_record:=true)
 stairs_prior_recorder:
   ros__parameters:
     voxel: 0.05            # accumulation voxel [m]
@@ -21,15 +10,15 @@ stairs_prior_recorder:
     min_range: 0.3
     merge_every: 20        # clouds per sorted merge
     max_tf_age: 0.15       # TF map<-lidar older than this for a cloud stamp: cloud skipped [s]
-    prune_every: 10        # merges between prunes (memory bound: keep voxels near the stair traversals found so far)
+    prune_every: 10        # merges between prunes (memory bound: voxels near the stair traversals are kept)
     keep_recent_s: 60.0
     keep_r: 4.0
     run_fit: true          # start stairs_fit at save
 
-# ---- mapping: the fit (haechi_terrain.stairs_fit DEFAULTS; sensor_height comes from the record). Not a ROS node.
+# mapping: the fit, not a ROS node (sensor_height comes from the record)
 stairs_fit:
   ros__parameters:
-    min_slope: 0.2         # |dz/ds| of the trajectory foot height that makes a stretch a stair traversal
+    min_slope: 0.2         # stair traversal: |dz/ds| of the trajectory foot height above this ...
     min_run: 0.6           # ... over at least this arc length [m]
     rise_min: 0.10         # accepted riser height range [m]
     rise_max: 0.22
@@ -40,18 +29,16 @@ stairs_fit:
     n_tol: 0.05
     stair_margin: 0.05
     clearance: 0.30        # points higher than this above the local surface are not ground [m]
-    ramp_mad_min: 0.006    # a lane profile a straight line explains to within this is a plain ramp, not stairs [m]
-    ramps: true            # walked planar faces become ramp lanes (plane rms < rise_min / sqrt(12)), faces are split by
-                           # position + direction, hump tops join their two faces; false = the v0.3.2 fit, unchanged
+    ramp_mad_min: 0.006    # a lane profile this close to a straight line is a plain ramp, not stairs [m]
+    ramps: true            # walked planar faces become ramp lanes; false = the v0.3.2 fit
     ramp_lateral_margin: 0.10  # live margin of a ramp lane on each side = stairs_scan_filter dilate_cells x res [m]
     strip_min: 0.82        # narrow stairs keep a live strip this wide (inscribed diameter 0.62 + 2 x 0.10): margin =
                            # clip((width - strip_min) / 2, ramp_lateral_margin, stairs_prior_publisher.lateral_margin) [m]
-    traj_lane: 0.41        # a flight registered from the trajectory alone: +-this around the walked line, lateral margin
-                           # 0 (docs/design.md 17.4; was 0.8, which covered the open side of a narrow flight) [m]
-    # gentle ramps (docs/design.md 17.8 / 17.18, haechi_terrain/gentle.py): a second pass for ramps walked at 4.1-11.3 deg
-    # that min_slope does not see; fit_ramp only, each its own staircase (detect: gentle). Needs ramps: true
+    traj_lane: 0.41        # trajectory-only flight: +-this around the walked line, lateral margin 0; wider can cover the
+                           # open side of a narrow flight (docs/design.md 17.4) [m]
+    # second pass for ramps too gentle for min_slope (docs/design.md 17.8 / 17.18); needs ramps: true
     gentle_pass: true
-    gentle_min_slope: 0.07     # candidate stretches: |dz/ds| above this (4.0 deg; 0.15 until 2026-12-12) ...
+    gentle_min_slope: 0.07     # candidate stretches: |dz/ds| above this (4.0 deg) ...
     gentle_min_run: 1.0        # ... over at least this arc length [m]
     gentle_pad: 0.5            # a candidate within this of a first-pass stretch is the first pass's [m]
     gentle_flat_search: 2.0    # the two levels are looked for this far before and after the candidate [m]
@@ -59,36 +46,30 @@ stairs_fit:
     gentle_flat_len: 0.5       # ... over at least this arc length [m]
     gentle_min_rise: 0.20      # the two levels differ by at least this [m]
 
-# ---- mapping: bake into map_terrain (haechi_terrain.terrain_map.merge_terrain_map). Not a ROS node.
+# mapping: bake into map_terrain, not a ROS node
 terrain_map_merge:
   ros__parameters:
     cap: 89                # terrain prior cost cap in the 2D map (never a wall)
-    stairs_cost: 8         # registered stair cells (flight centreline) in map_terrain; = terrain_grid_node.stairs_cost
+    stairs_cost: 8         # flight centreline in map_terrain; = terrain_grid_node.stairs_cost
     lane_edge: 45          # cost at the lateral edge of a flight (NavFn keeps the path in the middle)
-    lateral_margin: 0.0    # the global map writes the full measured width; the local grid (publisher) keeps its own margin
+    lateral_margin: 0.0    # global map: full measured width; the local grid has stairs_prior_publisher.lateral_margin [m]
     speckle_cells: 20      # SLAM occupied clusters up to this size with prior <= speckle_prior_max are dropped
     speckle_prior_max: 60
-    speckle_edge_r: 0.15   # ... unless a band of ground judged not drivable (prior > speckle_prior_max) lies within this of
-    speckle_edge_len: 2.0  # the cluster and the band is at least this long: a real face (platform side), it stays a wall.
-                           # speckle_edge_r 0 = off [m] (design.md 17.25)
-    swath_r: 0.23          # SLAM occupied cells within this of the mapping trajectory are not walls [m]
-    low_step_max: 0.20     # a SLAM occupied cell on ground the mapping run measured level is not a wall: heights on every
-    low_step_r: 0.30       # side within low_step_r, highest - lowest below low_step_max [m]. Needs terrain_height.npz
-                           # (terrain_prior_recorder); low_step_max 0 = off (design.md 17.26). The same heights keep a
-                           # small cluster that touches ground with a MEASURED step >= low_step_max (a real face).
-    step_whole_cell: true  # the "measured step" that keeps a small cluster (above) is taken from the TOPS of the 0.1 m cells:
-                           # the lower level must fill a whole cell. One 0.05 m reading 0.15-0.3 m below the floor inside a
-                           # cell (1F map, open floor) is not a step; a post is (its top). false = lowest reading counts
-    transient_views: 10    # a cell whose top stayed >= low_step_max (and at most transient_max [m]) lower than its last
-    transient_max: 2.0     # view for this many views of the mapping run is judged by that lower top, if that was at least
-    transient_share: 0.5   # transient_share of its views or the cell lies in a blob of such cells of transient_area [m2]
-    transient_area: 0.06   # (a thing that wide is not missed for a second; a thin post found late stays). Who walked
-    transient_fringe: 0.30 # behind the robot is then not a step, and a small cluster on ground that was level is not a
-                           # wall. transient_fringe [m]: the low rim joined to such cells (0.05..0.20 m not yet lowered
-                           # when the robot went out of range) is left out with them; 0 = not. Needs hi_min/n_low/n_seen
-                           # in terrain_height.npz (maps recorded since 2026-12-17); transient_views 0 = off (design.md 17.35)
+    speckle_edge_r: 0.15   # ... unless a band with prior > speckle_prior_max is within this [m], a real face; 0 = off
+    speckle_edge_len: 2.0  # ... and the band is at least this long [m] (design.md 17.25)
+    swath_r: 0.23          # occupied cells this close to the mapping trajectory are not walls [m]
+    low_step_max: 0.20     # occupied cell on ground measured level (spread below this [m]) is not a wall; a small cluster
+                           # at a measured step >= this stays. 0 = off. Needs terrain_height.npz (design.md 17.26)
+    low_step_r: 0.30       # ... heights compared on every side within this [m]
+    step_whole_cell: true  # a measured step needs the lower level to fill a whole 0.1 m cell; false = lowest reading counts
+    transient_views: 10    # a cell whose top was >= low_step_max lower for this many views is judged by that lower top
+                           # (someone walked there); 0 = off. Needs hi_min/n_low/n_seen in the npz (design.md 17.35)
+    transient_max: 2.0     # ... at most this much lower [m]
+    transient_share: 0.5   # ... for at least this share of its views, or
+    transient_area: 0.06   # ... in a blob of such cells this large [m2] (a thin post found late stays)
+    transient_fringe: 0.30 # the low rim joined to such cells is left out with them up to this [m]; 0 = not
 
-# ---- navigation: map_stairs.yaml -> OccupancyGrid for terrain_grid_node / the scan filter
+# navigation (stairs:=true stairs_map:=<map>/map_stairs.yaml)
 stairs_prior_publisher:
   ros__parameters:
     res: 0.05
@@ -97,98 +78,70 @@ stairs_prior_publisher:
     flight_margin: 0.3     # every flight extended this far along its axis at both ends [m]
     lateral_margin: 0.25   # measured width shrunk by this on each side (the wall foot is never stairs) [m]
     wall_margin: 0.15      # SLAM wall cells dilated by this are cut out of the segment [m]
-    traj_strip_half: 0.41  # a trajectory-only flight's strip: +-this around the walked line, no lateral margin, also for
-                           # old files with +-0.8 m (docs/design.md 17.4); 0 = the registered width [m]
-    lane_topic: /terrain/stairs_lane   # drop guard: every flight's fitted width less lane_inset, 100 / 0. Seen from the
-                                       # top a flight reads as a drop: inside the lane terrain_grid_node ignores live
-                                       # drops; an open side stays guarded by the band beyond the edge ('' = off;
-                                       # haechi.launch.py blanks it with drop_guard:=false)
-    lane_inset: 0.05       # the lane inside the fitted width on each side [m]: the fit's error. NOT lateral_margin: with
-                           # the prior's strip as the lane a 1.2 m wide flight could not be entered from the top (Isaac)
-    lane_traj_half: 0.41   # a trajectory-only flight (source 'trajectory', +-traj_lane around the walked line): lane
-                           # half-width at most this [m] (= strip_min / 2). Its real width is unknown; with +-0.8 m the
-                           # open side of a 0.9 m flight was inside the lane and the robot fell off it (Isaac)
-    lane_margin: 1.0       # the lane past the FOOT of a flight [m] (= end_margin): the band of the drop down a flight
-                           # reaches onto the floor there (first floor cell seen past the blind zone + band_down). Past
-                           # the top it is flight_margin. A drop within this of a flight's foot, inside its strip, is not
-                           # guarded (an open far side of a landing under the next flight)
-    # obstacles on the registered flights (docs/design.md 17.27, haechi_terrain/flight_obstacles.py). haechi.launch.py
-    # stairs_obstacle: true = applied, log (default) = obstacle_topic and the log only, false = no subscription.
-    obstacle_source_topic: /elevation_mapping_node/elevation_map_raw   # the mapper's 'elevation' layer (5 Hz, absolute z)
+    traj_strip_half: 0.41  # trajectory-only flight: strip +-this around the walked line, no lateral margin; 0 = the
+                           # registered width (docs/design.md 17.4) [m]
+    lane_topic: /terrain/stairs_lane   # lane, 100 / 0: inside it terrain_grid_node ignores live drops (a flight seen from
+                                       # the top reads as one); the band beyond it guards an open side. '' = off
+    lane_inset: 0.05       # lane = fitted width less this on each side (fit error) [m]. NOT lateral_margin: that lane is
+                           # too narrow to enter a 1.2 m wide flight from the top
+    lane_traj_half: 0.41   # trajectory-only flight: lane half-width at most this (= strip_min / 2) [m]. Its real width is
+                           # unknown: a wider lane can take in an open side and leave it unguarded
+    lane_margin: 1.0       # lane past the FOOT of a flight (= end_margin; past the top: flight_margin) [m]: the drop band
+                           # reaches onto the floor there. A real drop within this of the foot, in the strip, is NOT guarded
+    # obstacles on registered flights (docs/design.md 17.27); launch stairs_obstacle: true = applied, log (default) =
+    # obstacle_topic and the log only, false = no subscription
+    obstacle_source_topic: /elevation_mapping_node/elevation_map_raw   # 'elevation' layer, absolute z
     obstacle_topic: /terrain/flight_obstacles   # 100 = obstacle, the prior's geometry; terrain_global_node reads it
-    obstacle_margin: 0.12      # a cell is an obstacle when the live height is above the registered surface by more than
-                               # rise + margin on fitted stairs (a registration one riser off is tolerated), slope x
-                               # obstacle_slack + margin on a ramp [m]. Lowest obstacle found: 0.26 m on 0.14 m risers
+    obstacle_margin: 0.12      # obstacle = live height above the registered surface by more than rise + this (stairs) or
+                               # slope x obstacle_slack + this (ramp) [m]
     obstacle_slack: 0.15       # error of the registered foot along the flight (ramps) [m]
-    obstacle_traj_slack: 0.30  # ... of a flight registered from the walked trajectory alone (+ its rise) [m]
+    obstacle_traj_slack: 0.30  # ... of a trajectory-only flight (+ its rise) [m]
     obstacle_z_slack: 0.15     # map-frame z error absorbed per flight (median of live - registered) at most [m]
-    obstacle_hold_s: 30.0      # an obstacle no longer measured (blind zone beside the robot, cells the mapper forgot)
-                               # stays this long [s]; must be > 0
-    obstacle_clear_s: 2.0      # a marked cell is free again once measured within the tolerance for this long on end
-                               # (seen from the floor, the height on a box's front face moves around the tolerance) [s]
-    obstacle_clear_range: 2.5  # ... within this of the robot [m]; farther away the time is
-    obstacle_clear_far_s: 8.0  # this (from 4.9 m a box's face read clear for up to 4 s at a time) [s]
+    obstacle_hold_s: 30.0      # an obstacle no longer measured (blind zone, forgotten cells) stays this long; must be > 0 [s]
+    obstacle_clear_s: 2.0      # a marked cell is free again once measured within the tolerance for this long on end [s]
+    obstacle_clear_range: 2.5  # ... within this of the robot [m]; farther away
+    obstacle_clear_far_s: 8.0  # ... for this long [s]
     obstacle_min_cells: 4      # marks in smaller clusters are dropped (0.05 m cells)
-    obstacle_grow: 2           # the marks are grown by this many cells (0.10 m: the body passed a box at 0.06 m with 1)
-    obstacle_onset_far_s: 1.0  # beyond obstacle_clear_range a cell becomes a mark only when it reads over the tolerance again
-                               # this long after the first time, with no clear reading in between (a far flight read
-                               # 0.01-0.03 m over for one or two updates while the body pitched: walls on clean flights).
-                               # Within obstacle_clear_range a mark appears at once. 0.0 = at once everywhere
-                               # (write 0.0, not 0) [s]
-    obstacle_tol_min: 0.0      # 0.0 = off (write 0.0, not 0). A floor under every flight's tolerance [m]: near the robot,
-                               # low stairs registered as a ramp read within 0.02 m of their ramp tolerance on the step
-                               # noses (0.25 leaves 0.03 m and more; at 0.26 the far mark on blocked 0.13 m stairs came
-                               # and went). Off: an object lower than the floor above a real ramp is then not marked,
-                               # and nothing else sees it on a registered flight
-    # crossing levels (docs/design.md 17.6.2): passive data, nothing changes while nobody reads it ('' = off)
-    gates_topic: /terrain/flight_gates   # where every flight is entered and left (haechi_terrain/gates.py), 1 Hz
+    obstacle_grow: 2           # marks grown by this many cells (0.10 m; with 1 the body passes too close)
+    obstacle_onset_far_s: 1.0  # beyond obstacle_clear_range a mark needs a second reading over the tolerance this long after
+                               # the first, no clear one between (body pitch). 0.0 = at once (write 0.0, not 0) [s]
+    obstacle_tol_min: 0.0      # floor under every flight's tolerance [m]; 0.0 = off (write 0.0, not 0). When set, an object
+                               # lower than it on a real ramp is not marked, and nothing else sees it on a registered flight
+    # crossing levels (docs/design.md 17.6.2)
+    gates_topic: /terrain/flight_gates   # where every flight is entered and left, for the Nav2 fork ('' = off)
     stage_distance: 1.6    # staging point before / beyond a flight's end (body length) [m]
-    stage_inner: 0.10      # ... at an inner end (landing <= max_landing to the next flight, hump top) [m]. An L-landing
-                           # (axes 45 deg or more apart, corner 1.0 m or more beyond both ends) stages up to its
+    stage_inner: 0.10      # ... at an inner end (landing <= max_landing, hump top) [m]; an L-landing stages up to its
                            # corner instead, at most stage_distance
     lane_clear: 0.41       # the crossing line keeps this from the lane's edge (half the narrowest strip) [m]
 
-# ---- navigation: terrain_grid_node (C++; haechi.launch.py reads these and passes them as node parameters)
+# navigation: C++ node, haechi.launch.py passes these as node parameters
 terrain_grid_node:
   ros__parameters:
-    stairs_cost: 8         # local grid value of a registered stair cell (0-99); launch arg stairs_cost overrides
+    stairs_cost: 8         # local grid value of a registered stair cell (0-99); = terrain_map_merge.stairs_cost
     speckle_cost: 70       # lethal clusters smaller than terrain_speckle_min cells become this cost
-    body_wall_cells: 8     # the body margin (body_margin_grid) must not erase a wall the robot walks up to: a lethal
-                           # cluster in the margin at the front / the sides with this many cells or more outside the
-                           # grown polygon is kept (docs/design.md 17.28). haechi.launch.py body_wall:=true passes it,
-                           # the default (false) passes 0 = the whole grown polygon forced free, as before
-    body_wall_stairs: 0.30 # ... except within this of a registered stair cell: the strips beside the stair cells hold
-                           # the risers the safety layer calls lethal [m]
-    # drop guard (drop_guard:=true|log); the footprint it never writes into (padding, front extension) comes from the
-    # robot profile through haechi.launch.py
-    drop_lane_near: 0.0    # inside a registered flight's lane a live drop is applied only this close to the robot [m];
-                           # 0 = never. Was 1.0 on the assumption that the next tread is visible from that close, but the
-                           # ground within ~1 m of the robot is the lidars' blind zone: at 1.0 the robot stopped at the
-                           # top of a registered flight (Isaac run 2026-12-10). The open side of a flight is guarded by
-                           # the band cells beyond the lane (0.40 m outwards from the edge).
+    body_wall_cells: 8     # lethal cluster in the front / side body margin with this many cells outside the grown polygon is
+                           # a wall and kept (docs/design.md 17.28); body_wall:=false (default) passes 0 = all forced free
+    body_wall_stairs: 0.30 # ... except within this of a registered stair cell: risers read lethal beside it [m]
+    # drop guard (drop_guard:=true|log); the footprint it never writes into comes from the robot profile
+    drop_lane_near: 0.0    # inside a flight's lane a live drop is applied only this close to the robot [m]; 0 = never:
+                           # ~1 m around the robot is the lidars' blind zone, so > 0 stops it at the top of a flight
     drop_clear_ring: 0.04  # ring around the Nav2 footprint: only cells lethal in the previous frame stay lethal there [m]
-    drop_min_cluster: 15   # live drop clusters (8-connected) smaller than this are ignored; one edge cell's band is
-                           # 10-11 cells, so it takes two adjacent edge cells [cells]
+    drop_min_cluster: 15   # smaller live drop clusters (8-connected) are ignored; one edge cell's band is 10-11 [cells]
     drop_memory_stale_warn: 2.0   # no memory crop for this long: WARN, the last crop stays applied [s]
-    drop_input_timeout: 1.0       # no terrain map, or a map whose stamp is this old (mapper or lidar stopped): everything
-                                  # outside the footprint lethal, re-sent by a wall-clock watchdog [s] (0 = off)
+    drop_input_timeout: 1.0       # fail-safe: no terrain map, or its stamp this old: everything outside the footprint
+                                  # lethal, re-sent by a wall-clock watchdog [s] (0 = off)
     drop_latch_frames: 5          # a ring cell stays lethal if it or a neighbour was lethal within this many frames
     drop_lane_wait: 5.0           # lane topic configured but no grid yet: drops are not sent to the memory for this long [s]
-    drop_missing_timeout: 1.0     # no 'drop' layer for this long: unknown cells outside the footprint ring become
-                                  # lethal (blind fail-safe, ERROR) [s]
+    drop_missing_timeout: 1.0     # fail-safe: no 'drop' layer for this long: unknown cells outside the footprint ring
+                                  # become lethal [s]
 
-# ---- navigation: the drop memory in terrain_global_node (/terrain/drop_grid votes on the /map grid -> confirmed cells
-#      are 100 in /terrain/global_grid, a crop goes back to terrain_grid_node on /terrain/drop_memory). haechi.launch.py
-#      passes this section; drop_guard:=false leaves the node without a drop input, so none of it runs.
+# navigation: the drop memory (drop_guard:=false = no drop input, none of it runs)
 terrain_global_node:
   ros__parameters:
-    drop_judge_radius: 2.0       # drop cells are believed (remembered) only this close to the robot [m]. From farther a
-                                 # ramp going down hides behind its own crest (beyond 0.74 / tan(slope): 3.0 m at 14 deg,
-                                 # 2.0 m at 20 deg) and reads as a drop; remembered from 4 m, the top of an unregistered
-                                 # ramp was closed before the robot had seen its surface (Isaac 2026-12-11). The live
-                                 # band is applied in the local grid at any range, as before
-    drop_far_cost: 89            # a live drop farther than drop_judge_radius is this cost in the global grid, not a wall
-                                 # (the local costmap keeps it lethal at any range); >= 100 = lethal at any range
+    drop_judge_radius: 2.0       # drops are remembered only this close to the robot [m]: from farther a ramp going down
+                                 # hides behind its crest (beyond 0.74 / tan(slope), 2.0 m at 20 deg) and reads as a drop
+    drop_far_cost: 89            # cost in the global grid of a live drop farther than that (the local costmap keeps it
+                                 # lethal at any range); >= 100 = lethal at any range
     drop_confirm_votes: 5        # frames with drop evidence ...
     drop_confirm_window_s: 2.0   # ... within this window confirm a cell [s]
     drop_release_votes: 5        # level re-observations that release a confirmed cell
@@ -199,15 +152,13 @@ terrain_global_node:
     drop_memory_rate_hz: 5.0     # /terrain/drop_memory crop rate [Hz]
     drop_memory_crop: 10.5       # crop side around the robot [m]
 
-# ---- navigation: speed limit near registered flights and live drops (docs/design.md 17.5, haechi_terrain/speed_rules.py).
-#      haechi.launch.py speed_limit:=false|log|true (default log: /terrain/speed_limit_state only, the speed untouched;
-#      true: also /speed_limit for the controller). The drop input follows drop_guard, the gates the stairs map; the
-#      footprint box comes from the robot profile (body + footprint_padding + footprint_front_extension)
+# navigation: speed limit near registered flights and live drops (docs/design.md 17.5). Launch speed_limit: log (default) =
+# /terrain/speed_limit_state only, the speed untouched; true = also /speed_limit; false = off
 terrain_speed_limit:
   ros__parameters:
     speed_limit_topic: /speed_limit   # nav2_msgs/SpeedLimit for the controller (absolute name), mode true only
     max_speed: 0.6         # = MPPI vx_max: a limit at or above it is sent as no limit (upstream MPPI raises its cap for an
-                           # absolute limit above vx_max; the fork clamps it since 2026-12) [m/s]
+                           # absolute limit above vx_max) [m/s]
     min_limit: 0.10        # no limit below this [m/s]
     release_s: 1.0         # a limit stays this long after every condition ended [s]
     vel_window: 0.3        # velocity = pose difference over this [s]
@@ -227,15 +178,14 @@ terrain_speed_limit:
     drop_stale_s: 1.0
     tf_stale_limit: 0.25   # no TF, odom -> base_link older than tf_stale_s or map -> odom older than map_tf_stale_s [m/s]
     tf_stale_s: 0.5
-    # haechi TF: map -> odom_2d is the SLAM pose (LIO, every scan), odom_2d -> base_link a fixed offset (no age). The SLAM
-    # link is the only live pose, so it keeps the 0.5 s watchdog.
+    # haechi: odom_2d -> base_link is a fixed offset (no age); map -> odom_2d is the only live pose and needs the watchdog
     odom_frame: odom_2d
     map_tf_stale_s: 0.5    # map -> odom_frame age limit [s]
     rate_hz: 10.0
     state_rate_hz: 2.0
     republish_s: 0.5       # /speed_limit re-sent this often (restarted controller, late subscriber) [s]
 
-# ---- navigation: /scan -> /scan_nav
+# navigation: /scan -> /scan_nav
 stairs_scan_filter:
   ros__parameters:
     min_band: 50           # stairs grid value that counts as stairs
@@ -244,11 +194,11 @@ stairs_scan_filter:
     defer_on_stairs: true  # on a segment, beams not ending on a map wall are dropped (the 2D band is unreliable there)
     free_below: 50
 
-# ---- navigation: re-clear the elevation map on height change, publish /terrain/on_stairs
+# navigation: re-clear the elevation map on height change, publish /terrain/on_stairs
 stairs_reclear:
   ros__parameters:
-    service: /elevation_mapping_cupy/forget_map   # soft clear: heights stay, variances raised (2026-11-03); /elevation_mapping_cupy/clear_map = blank the map
-    mode_service: /elevation_mapping_cupy/stairs_mode   # short-memory mode of the mapper while on a segment ('' = off); memory length = mapper stairs_memory_s
+    service: /elevation_mapping_cupy/forget_map   # heights stay, variances raised; .../clear_map = blank the map
+    mode_service: /elevation_mapping_cupy/stairs_mode   # mapper short memory on a segment ('' = off)
     leave_s: 1.5           # short memory switched off this long after the robot left the segment
     dz: 0.6                # forget/clear every this much height change on a segment [m] (<= 0: off)
     radius: 0.8            # "on a segment" = a stair cell within this of the robot [m]

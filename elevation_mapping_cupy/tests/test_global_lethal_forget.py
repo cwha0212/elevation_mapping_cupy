@@ -1,5 +1,4 @@
-"""terrain_global_node lethal_forget_s: a global-grid cell judged lethal and not judged lethal again for that long falls
-back to prior > /map (1F bag 2026-12-13: a person at the foot of a flight stayed lethal for the rest of the run)."""
+"""terrain_global_node lethal_forget_s: a cell not judged lethal again for that long falls back to prior > /map."""
 import importlib.util
 import os
 import types
@@ -20,8 +19,8 @@ def load_cls():
     return [v for v in vars(mod).values() if isinstance(v, type) and hasattr(v, "merged")][0]
 
 
-H, W, RES = 40, 40, 0.1          # global grid 4 x 4 m at 0.1 m, origin (0, 0)
-LRES, LN = 0.05, 40              # local grid 2 x 2 m at 0.05 m
+H, W, RES = 40, 40, 0.1          # global grid, origin (0, 0)
+LRES, LN = 0.05, 40              # local grid
 T0 = 100.0                       # node clock at the first grid (0 = the clock is not running yet)
 
 
@@ -51,7 +50,7 @@ class LethalForget(unittest.TestCase):
         return n
 
     def grid(self, n, x0, y0, value, cells=(), known=()):
-        """One local grid at (x0, y0): all `value`, the local cells `cells` (row, col) lethal (100), `known` free (0)."""
+        """One local grid: all `value`, the local cells (row, col) `cells` lethal, `known` free."""
         a = np.full((LN, LN), value, np.int8)
         for r, c in known:
             a[r, c] = 0
@@ -61,7 +60,7 @@ class LethalForget(unittest.TestCase):
                                      origin=types.SimpleNamespace(position=types.SimpleNamespace(x=x0, y=y0)))
         n.on_terrain(types.SimpleNamespace(data=a.ravel().tolist(), info=info))
 
-    # the global cell (row 5, col 5) = x, y 0.5..0.6 = local cells (10..11, 10..11) of a grid at the origin
+    # the global cell (5, 5) in local cells of a grid at the origin
     BLOCK = ((10, 10), (10, 11), (11, 10), (11, 11))
 
     def test_lethal_is_forgotten_after_the_time_and_falls_back_to_the_prior(self):
@@ -70,7 +69,7 @@ class LethalForget(unittest.TestCase):
         self.grid(n, 0.0, 0.0, 0, self.BLOCK)
         self.assertEqual(n.merged()[5, 5], 99)
         n.t = T0 + 29.0; self.assertEqual(n.merged()[5, 5], 99)
-        n.t = T0 + 31.0; self.assertEqual(n.merged()[5, 5], 40)         # prior, not the old live value
+        n.t = T0 + 31.0; self.assertEqual(n.merged()[5, 5], 40)
         self.assertEqual(n.merged()[6, 6], 0)                     # free cells judged with it are kept
 
     def test_lethal_judged_again_restarts_the_clock(self):
@@ -78,14 +77,14 @@ class LethalForget(unittest.TestCase):
         self.grid(n, 0.0, 0.0, 0, self.BLOCK)
         n.t = T0 + 20.0; self.grid(n, 0.0, 0.0, 0, self.BLOCK)
         n.t = T0 + 45.0; self.assertEqual(n.merged()[5, 5], 99)
-        n.t = T0 + 51.0; self.assertEqual(n.merged()[5, 5], 0)         # /map free
+        n.t = T0 + 51.0; self.assertEqual(n.merged()[5, 5], 0)
 
     def test_free_after_lethal_clears_at_once_as_before(self):
         n = self.node()
         self.grid(n, 0.0, 0.0, 0, self.BLOCK)
         n.t = T0 + 2.0; self.grid(n, 0.0, 0.0, 0)
         self.assertEqual(n.merged()[5, 5], 0)
-        n.t = T0 + 100.0; self.assertEqual(n.merged()[5, 5], 0)        # a free judgement is not forgotten (forget_s 0)
+        n.t = T0 + 100.0; self.assertEqual(n.merged()[5, 5], 0)        # forget_s 0: a free judgement stays
 
     def test_a_lone_speck_is_forgotten_too(self):
         n = self.node()
@@ -95,7 +94,7 @@ class LethalForget(unittest.TestCase):
 
     def test_a_lethal_sub_cell_outvoted_by_free_ones_has_no_clock(self):
         n = self.node()
-        self.grid(n, 0.0, 0.0, 0, self.BLOCK[:1])                 # one lethal sub-cell of four, three free: free
+        self.grid(n, 0.0, 0.0, 0, self.BLOCK[:1])
         self.assertEqual(n.merged()[5, 5], 0)
         self.assertTrue(np.isnan(n.lseen[5, 5]))
 
@@ -106,8 +105,8 @@ class LethalForget(unittest.TestCase):
         self.grid(n, 0.0, 0.0, 0, self.BLOCK + ((30, 30), (30, 31), (31, 30), (31, 31)))
         n.t = T0 + 31.0
         out = n.merged()
-        self.assertEqual(out[5, 5], 99)                            # confirmed drop: the live lethal stays
-        self.assertEqual(out[15, 15], 0)                           # the other lethal cell is forgotten
+        self.assertEqual(out[5, 5], 99)
+        self.assertEqual(out[15, 15], 0)
 
     def test_off_and_mode_max_never_forget(self):
         for kw in (dict(lethal_forget=0.0), dict(mode="max")):
@@ -125,7 +124,7 @@ class LethalForget(unittest.TestCase):
 
     def test_a_cost_cell_with_one_lethal_sub_cell_has_no_clock(self):
         n = self.node()
-        a_cells = self.BLOCK[:1]                                   # one lethal sub-cell, three at cost 95: cost 95
+        a_cells = self.BLOCK[:1]
         self.grid(n, 0.0, 0.0, 95, a_cells)
         self.assertEqual(n.merged()[5, 5], 95)
         self.assertTrue(np.isnan(n.lseen[5, 5]))
@@ -136,8 +135,8 @@ class LethalForget(unittest.TestCase):
         self.grid(n, 0.0, 0.0, 0, self.BLOCK + ((30, 30), (30, 31), (31, 30), (31, 31)))
         n.t = T0 + 31.0
         out = n.merged()
-        self.assertEqual(out[5, 5], 99)                            # inside keep: stays
-        self.assertEqual(out[15, 15], 0)                           # outside: forgotten
+        self.assertEqual(out[5, 5], 99)
+        self.assertEqual(out[15, 15], 0)
 
     def test_keep_mask_is_the_flight_plus_the_margin_on_every_side(self):
         try:
@@ -147,19 +146,18 @@ class LethalForget(unittest.TestCase):
         import sys
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
         from haechi_terrain import stairs_raster as sr
-        # flight along +x from x = 2 to 3.8 (6 treads of 0.3), y from 1.4 to 2.6; grid 8 x 4 m at 0.1 m from (0, 0)
+        # flight x 2 .. 3.8, y 1.4 .. 2.6
         f = dict(p0=[2.0, 2.0], axis=[1.0, 0.0], lat=[0.0, 1.0], s0=0.0, n=6, tread=0.3, l_lo=-0.6, l_hi=0.6)
         m = load_mod().flight_keep_mask(sr, [f], 0.0, 0.0, (40, 80), 0.1, 1.0)
         cell = lambda x, y: m[int(y / 0.1), int(x / 0.1)]           # noqa: E731
-        self.assertTrue(cell(3.0, 2.0))                            # on the flight
+        self.assertTrue(cell(3.0, 2.0))
         self.assertTrue(cell(3.0, 3.5) and cell(3.0, 0.5))         # 0.9 m beside either side edge
-        self.assertFalse(cell(3.0, 3.75) or cell(3.0, 0.25))       # 1.15 m beside: outside
+        self.assertFalse(cell(3.0, 3.75) or cell(3.0, 0.25))       # 1.15 m beside
         self.assertTrue(cell(1.15, 2.0) and cell(4.65, 2.0))       # 0.85 m before the foot, after the head
         self.assertFalse(cell(0.85, 2.0) or cell(4.95, 2.0))
 
-    # ---- obstacles on registered flights (docs/design.md 17.27)
     def obstacles(self, n, cells, x0=0.0, y0=0.0, frame="map", shape=(20, 20)):
-        """One obstacle grid (0.05 m, lower-left corner x0, y0): the cells (row, col) are obstacles (100)."""
+        """One grid of obstacles on registered flights (docs/design.md 17.27), `cells` (row, col) set."""
         a = np.zeros(shape, np.int8)
         for r, c in cells:
             a[r, c] = 100
@@ -173,11 +171,11 @@ class LethalForget(unittest.TestCase):
         m = load_mod().flight_obstacle_cells(a, 0.0, 0.0, LRES, 0.0, 0.0, RES, (H, W))
         self.assertEqual(sorted(zip(*np.nonzero(m))), [(5, 5), (9, 9)])     # 49 is not an obstacle
         m = load_mod().flight_obstacle_cells(a, -0.5, 3.4, LRES, 0.0, 0.0, RES, (H, W))
-        self.assertEqual(sorted(zip(*np.nonzero(m))), [(39, 0)])             # (10, 10..11) -> row 39, col 0; the rest is off the map
+        self.assertEqual(sorted(zip(*np.nonzero(m))), [(39, 0)])             # the rest is off the map
 
     def test_obstacle_on_a_flight_is_a_wall_whatever_the_live_grid_says(self):
         n = self.node()
-        self.grid(n, 0.0, 0.0, 8)                                  # the flight as the local grid writes it: stairs_cost
+        self.grid(n, 0.0, 0.0, 8)                                  # stairs_cost
         self.obstacles(n, self.BLOCK)
         out = n.merged()
         self.assertEqual(out[5, 5], 100)
@@ -189,9 +187,9 @@ class LethalForget(unittest.TestCase):
         self.grid(n, 0.0, 0.0, 8, self.BLOCK)                      # the local grid wrote the obstacle cells lethal
         self.obstacles(n, self.BLOCK)
         self.assertEqual(n.merged()[5, 5], 100)
-        self.obstacles(n, ())                                      # seen clear (or held long enough): the mark ends
-        self.assertEqual(n.terr[5, 5], -1)                         # ... also beyond judge_radius, where nothing rewrites it
-        self.assertEqual(n.merged()[5, 5], 0)                      # prior > /map again (here: the free map)
+        self.obstacles(n, ())
+        self.assertEqual(n.terr[5, 5], -1)                         # beyond judge_radius nothing else would rewrite it
+        self.assertEqual(n.merged()[5, 5], 0)
         self.assertEqual(n.merged()[6, 6], 8)
 
     def test_obstacles_in_another_frame_or_before_the_map_change_nothing(self):
@@ -209,7 +207,7 @@ class LethalForget(unittest.TestCase):
     def test_window_unknown_clears_the_clock(self):
         n = self.node()
         self.grid(n, 0.0, 0.0, 0, self.BLOCK)
-        n.t = T0 + 5.0; self.grid(n, 0.0, 0.0, -1, known=((0, 0),))     # the window now says unknown there: memory dropped
+        n.t = T0 + 5.0; self.grid(n, 0.0, 0.0, -1, known=((0, 0),))
         self.assertTrue(np.isnan(n.lseen[5, 5]))
         self.assertEqual(n.merged()[5, 5], 0)
 
@@ -225,7 +223,7 @@ class LethalForget(unittest.TestCase):
         for r0, r1, c0, c1 in ((0, H, 0, W), (3, 17, 20, 35), (39, 40, 0, 1)):
             self.assertTrue(np.array_equal(n.merged(np.s_[r0:r1, c0:c1]), full[r0:r1, c0:c1]))
         old = (n.lseen == T0 + 1.0) & (n.map < 99)
-        self.assertFalse((full[old] == 99).any())                  # 59 s old: forgotten (map walls stay walls)
+        self.assertFalse((full[old] == 99).any())
 
 
 if __name__ == "__main__":

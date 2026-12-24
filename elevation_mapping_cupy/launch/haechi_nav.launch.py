@@ -4,20 +4,14 @@
     ros2 launch elevation_mapping_cupy haechi_nav.launch.py lite:=true
 
 Normally NAVI's mode orchestrator starts and stops this launch (robot profile
-`elevation:` section in navi_lidar); run it by hand only for debugging. The
-global map is NAVI's map_server.
-navi_lidar >= v0.6.4 cuts the exact footprint polygon out of the merged cloud
-at merge time, so the cut here is off by default; the haechi profile turns it
-on as a second cut with the same polygon. Legs in mid-stride reach past the
-polygon (measured: the cell under the robot went lethal in 2.2% of frames,
-almost all while walking); the mapper's leg ring handles that by dropping
-ring points that stand above the cell height it already holds, which keeps
-ground, slopes and stair risers. The dedup is off because navi_lidar
-already voxelises at 0.15 m.
+`elevation:` section in navi_lidar); run it by hand only for debugging.
+body_filter is off by default because navi_lidar >= v0.6.4 cuts the same
+polygon at merge time (the haechi profile turns it on as a second cut); legs in
+mid-stride reach past the polygon and are the leg ring's job. The dedup is off
+because navi_lidar already voxelises at 0.15 m.
 
-The measured configuration (10 m map at 0.05, terrain at 10 Hz, SAM-TP at
-4 Hz) is the default. lite:=true is the fallback for a loaded board: an 8 m
-map and SAM-TP at 2 Hz. Nav2 only ever reads the 5 x 5 m window either way.
+lite:=true is the fallback for a loaded board. Nav2 only reads the 5 x 5 m
+window either way.
 """
 
 import os
@@ -56,11 +50,12 @@ def generate_launch_description():
         DeclareLaunchArgument("obstacle_tol_min", default_value="",
                               description="stairs_obstacle: floor (m) under the height above the registered surface that counts "
                                           "as an obstacle; raising it hides lower objects. 0 = off. Empty = stairs.yaml."),
-        # Drop guard (2026-12-10, docs/design.md), passed through to haechi.launch.py: NAVI runs this file.
+        # NAVI runs this file: an argument of haechi.launch.py works on the robot only if it is declared here and passed on
+        # in the include below, otherwise it is silently ignored.
         DeclareLaunchArgument("drop_guard", default_value="log",
                               description="drop edges >= 0.30 m (default log until checked on the robot): true = lethal in the terrain grids, log = diagnostics only "
                                           "(/terrain/drop_grid, /terrain/drop_memory), false = off."),
-        # Crossing levels (docs/design.md 17), passed through to haechi.launch.py with its defaults.
+        # Crossing levels (docs/design.md 17)
         DeclareLaunchArgument("speed_limit", default_value="log",
                               description="speed limit near registered flights and live drops (default log until checked on the robot): "
                                           "true = /speed_limit, log = /terrain/speed_limit_state only, false = no node."),
@@ -98,12 +93,8 @@ def generate_launch_description():
         DeclareLaunchArgument("audit", default_value="false",
                               description="publish the whole terrain chain (elevation, variance, slope, step, roughness, stairlike, "
                                           "drivability, safety) on elevation_map_terrain for inspection / videos."),
-        # Passed through to haechi.launch.py (it used to be a fixed "3.0" in the
-        # include below, so terrain_fps:=... here was silently ignored). 10 Hz
-        # since v0.2.5; see CHANGELOG v0.2.4/v0.2.5 for the measurements.
         DeclareLaunchArgument("terrain_fps", default_value="10.0",
                               description="Terrain grid publish rate (Hz)."),
-        # Terrain prior (2026-10-21): MAPPING records it into the NAVI map folder, LOCALIZATION loads it.
         DeclareLaunchArgument("prior_record", default_value="false",
                               description="MAPPING: terrain_prior_recorder -> prior_out_dir/map_terrain_prior.* (+ map_terrain.* "
                                           "once map.yaml is there). Use ~/map_folder/<map>/<submap> as prior_out_dir."),
