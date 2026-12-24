@@ -6,10 +6,10 @@ stays NAVI's.
 
 | | |
 |---|---|
-| Version | `CHANGELOG.md` is the record: dev `v0.3.2`, `chang_feature` = `[Unreleased]` |
+| Version | `CHANGELOG.md` is the record: dev `v0.4.0` |
 | ROS | ROS 2 Humble, CuPy on the GPU |
 | Started by | NAVI mode orchestrator, from the haechi robot profile |
-| Status | `[Unreleased]` is **not cleared for the real robot** (safety review R1, `CHANGELOG.md`) |
+| Status | `v0.4.0` is **not cleared for the real robot** (safety review R1, `CHANGELOG.md`) |
 
 ## Packages
 
@@ -108,7 +108,7 @@ Mode:
 | `lite` | `false` | 8 m map and SAM-TP at 2 Hz for a loaded board. |
 | `use_sim_time` | `false` | `true` only for a bag replayed with `--clock`. |
 
-Rules added in `[Unreleased]`. The launch default of each one is off, or log-only. The haechi profile
+Rules added in `v0.4.0`. The launch default of each one is off, or log-only. The haechi profile
 turns the first six on for localization (`elevation.localization_params`: `drop_guard`,
 `stairs_obstacle`, `speed_limit` and `body_wall` `true`, `flight_skirt` 0.6, `ceiling_clear` 1.5; the
 owner's decision of 2026-12-24, `docs/design.md` 18.23). Since the same day it passes the rest of the
@@ -199,4 +199,4 @@ cd elevation_mapping_cupy && python3 -m unittest discover -s tests
 
 As in the NAVI repos: work on `chang_feature`, integrate into `dev` (`Dev vX.Y.Z — … 반영` merge
 commits), release from `main`. `HAECHI_BOARD.md` installs `chang_feature` on the board; while
-`[Unreleased]` is not cleared for the real robot, pulling it there is a deployment decision.
+`v0.4.0` is not cleared for the real robot, pulling it there is a deployment decision.

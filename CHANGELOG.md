@@ -8,7 +8,9 @@ haechi 포크(elevation_mapping_cupy)의 주요 변경사항을 기록한다. �
 
 ## [Unreleased]
 
-**낙차 가드 · 등록 계단 위의 장애물 · 한 목표로 층 건너기 · 경사로 등록.** 새 규칙은 실기 확인 전이라 런치 기본이 `log`(계산과
+## [v0.4.0] - 2026-12-24
+
+`Dev v0.4.0` — **낙차 가드 · 등록 계단 위의 장애물 · 한 목표로 층 건너기 · 경사로 등록.** 새 규칙은 실기 확인 전이라 런치 기본이 `log`(계산과
 진단 토픽만) 또는 꺼짐이다. haechi 에서는 NAVI 로봇 프로파일이 localization 에서 아래 표의 위 여섯을 켠다(소유자 결정
 2026-12-24, 아래 주의). 설계와 시험 기록은 `docs/design.md`: 낙차 가드 1–16장(16장이 3–9장보다 우선), 층 건너기 17장, 커밋
 검토 18장.
@@ -33,12 +35,12 @@ haechi 포크(elevation_mapping_cupy)의 주요 변경사항을 기록한다. �
 
 ### 짝 버전
 
-- **navi_nav2 chang_feature**: flight 경로 계획기 `nav2_level_route_planner`, MPPI `LaneAlignCritic` · footprint 게이트 · 탈출
+- **navi_nav2 Dev V2.2.0**: flight 경로 계획기 `nav2_level_route_planner`, MPPI `LaneAlignCritic` · footprint 게이트 · 탈출
   (`nav2_params_elevation.yaml` 에서 2026-12-24 부터 켬), 명령 · 감속 하한(yaml 은 끔, haechi 프로파일이 넣음).
   이 저장소가 내는 `/terrain/flight_gates` · `/speed_limit` 을 읽는다. 그쪽 변경은 아래 "짝 변경".
-- **NAVI chang_feature**: haechi 의 명령 하한(0.2 m/s · 0.4 rad/s)과 후진 한도 -0.2 를 Nav2 yaml 이 아니라 `navi_lidar` 로봇
+- **NAVI Dev v2.4.0**(navi_lidar v0.10.0 · navi_interface v1.3.1): haechi 의 명령 하한(0.2 m/s · 0.4 rad/s)과 후진 한도 -0.2 를 Nav2 yaml 이 아니라 `navi_lidar` 로봇
   프로파일 `elevation.command_floor` 가 넣는다(`docs/design.md` 18.11). elevation 쪽 코드는 그대로다. 이 저장소가 새로 쓰는
-  `terrain_height.npz` 는 NAVI 의 mapping discard 목록에 넣었다(NAVI `[Unreleased]` Fixed). 그 수정이 없는 NAVI 에서는 폐기한
+  `terrain_height.npz` 는 NAVI 의 mapping discard 목록에 넣었다(NAVI v2.4.0 Fixed). 그 수정이 없는 NAVI 에서는 폐기한
   지도 폴더에 이 파일이 남는다. 2026-12-24 부터 프로파일 `elevation.localization_params` 가 `haechi_nav.launch.py` 의 새 인자
   여섯(아래 Added)을 넘긴다. 이 저장소가 그 전 버전이면 그 가운데 넷(`flight_limit` · `drop_limit` · `obstacle_onset_far_s` ·
   `obstacle_tol_min`)을 에러 없이 버리고 `stairs.yaml` 의 값을 쓴다(지금은 같은 값). `terrain_forget_s` · `body_margin_grid` 는

@@ -13,7 +13,7 @@ NAVI Nav2 로컬 코스트맵에 넣어 주행하기까지. 배경과 이력은 
 | 드라이버 | `~/dependencies/{ws_livox, ws_rslidar}` |
 | 환경변수 | `ROBOT_TYPE=haechi` (`~/.bashrc`) |
 
-> `chang_feature` 의 `[Unreleased]` 는 실제 로봇 사용 불가다(안전 검토 R1, `CHANGELOG.md` "주의"). 보드에 올리기 전에 확인한다.
+> `chang_feature` · `dev` 의 v0.4.0 은 실제 로봇 사용 불가다(안전 검토 R1, `CHANGELOG.md` "주의"). 보드에 올리기 전에 확인한다.
 
 source 순서 (LIO가 livox 타입서포트를 링크하므로 순서를 지킨다):
 
