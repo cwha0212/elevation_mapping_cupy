@@ -10,8 +10,8 @@
 #                                                              stairs_scan_filter (/scan -> /scan_nav), stairs_reclear
 # Drop guard (drop_guard:=true|log, docs/design.md)   terrain_grid_node drop_*, terrain_global_node (drop memory),
 #                                                    stairs_prior_publisher lane_topic (registered flights' full width)
-# Crossing levels (docs/design.md 17)   stairs_prior_publisher gates_topic, terrain_global_node level_topic (live heights
-#                                       only; passive data for the Nav2 fork), terrain_speed_limit (speed_limit:=false|log|true)
+# Crossing levels (docs/design.md 17)   stairs_prior_publisher gates_topic (passive data for the Nav2 fork),
+#                                       terrain_speed_limit (speed_limit:=false|log|true)
 
 # ---- mapping: record the trajectory + accumulated 5 cm voxels while the operator drives
 stairs_prior_recorder:
@@ -198,11 +198,6 @@ terrain_global_node:
     drop_forget_s: 0.0           # confirmed cells without evidence for this long are released (0 = never) [s]
     drop_memory_rate_hz: 5.0     # /terrain/drop_memory crop rate [Hz]
     drop_memory_crop: 10.5       # crop side around the robot [m]
-    # live level map (docs/design.md 17.6.1, haechi_terrain/levels.py): the heights seen WHILE NAVIGATING only, on 0.20 m
-    # cells, every 1.0 s; nothing is saved at mapping time, cleared with the terrain memory ('' = off; haechi.launch.py
-    # blanks both topics without a stairs map: only the Nav2 level route planner reads the map, together with the gates)
-    level_topic: /terrain/level_map
-    level_source_topic: /elevation_mapping_node/elevation_map_raw   # its 'elevation' layer (haechi.yaml elevation_map_raw)
 
 # ---- navigation: speed limit near registered flights and live drops (docs/design.md 17.5, haechi_terrain/speed_rules.py).
 #      haechi.launch.py speed_limit:=false|log|true (default log: /terrain/speed_limit_state only, the speed untouched;

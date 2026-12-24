@@ -34,8 +34,7 @@ gates_topic (/terrain/flight_gates, '' = off; docs/design.md 17.6.2, format in h
 is entered and left (B, F, H, T on the walked line l*, staging distances stage_distance / stage_inner, lane rule of the drop
 lane: lane_inset, lane_traj_half, lane_clear), a MarkerArray, transient-local, re-sent every second. A flight that cannot
 have a gate is left out (WARN with the reason). Read by the Nav2 fork (level route planner, lane align critic) and
-terrain_speed_limit; nothing else changes when nobody reads it. The level map is not from this file: terrain_global_node
-builds it live (level_topic).
+terrain_speed_limit; nothing else changes when nobody reads it.
 obstacle_source_topic ('' = off; stairs.yaml: the mapper's elevation_map_raw, layer 'elevation'): obstacles on the
 registered flights (docs/design.md 17.27, haechi_terrain/flight_obstacles.py). The stair cells are written at stairs_cost
 whatever the live map says and the scan filter drops the beams that end on a flight, so a box or a person on the stairs
@@ -152,7 +151,7 @@ def _obstacles(n, flights, grid, x0, y0, res, frame, prior_msg, prior_pub, qos):
                          "slacks, onset_far_s, tol_min and body_margin finite), obstacle_min_cells >= 1")
     from grid_map_msgs.msg import GridMap
     from haechi_terrain import flight_obstacles as fobs
-    from haechi_terrain.levels import gridmap_layer
+    from haechi_terrain.gridmap import gridmap_layer
     det = fobs.FlightObstacles(flights, x0, y0, grid.shape, res, grid >= fobs.STAIRS_MIN, margin=margin, slack=slack,
                                traj_slack=traj_slack, z_slack=z_slack, hold_s=hold_s, min_cells=min_cells, grow=grow,
                                clear_s=clear_s, clear_range=clear_range, clear_far_s=clear_far_s, onset_far_s=onset_far_s, tol_min=tol_min,

@@ -54,22 +54,11 @@ Parameters
   drop_judge_radius 4.0 m, drop_confirm_votes 5, drop_confirm_window_s 2.0 s, drop_release_votes 5, drop_jump_dz 0.15 m,
   drop_jump_rate 1.0 m/s, drop_jump_hold_s 10.0 s, drop_forget_s 0.0 s (0 = never): the DropMemory numbers
   drop_memory_rate_hz 5.0   crop publish rate         drop_memory_crop 10.5   side (m) of the crop square (window 10 m)
-  level_topic   /terrain/level_map   LIVE level map (docs/design.md 17.6.1, haechi_terrain/levels.py): every finite height of
-                      level_source_topic is kept on a global grid that grows as the robot moves (a later value overwrites);
-                      every 1.0 s the 0.20 m level grid is built and published (OccupancyGrid, transient local, origin z =
-                      z0, -1 unknown, v = round((z - z0) / 0.10)), never while it is empty. Nothing comes from the mapping
-                      run: it starts empty and is cleared with the terrain memory (/terrain/global_grid/reset, called with
-                      clear_map); the reset publishes it once all unknown (the last geometry, or 1 x 1 when none was sent)
-                      so that the planner drops the old levels at once. '' = off (haechi.launch.py: without a stairs map)
-  level_source_topic  /elevation_mapping_node/elevation_map_raw (grid_map_msgs/GridMap, its 'elevation' layer: absolute
-                      map-frame z). The mapper publishes it only while someone subscribes: this node does when level_topic is set
-  level_max_cells 1500  largest side of the live level grid in 0.20 m cells (300 m); heights beyond it are ignored (one WARNING)
   flight_obstacle_topic  ''  obstacles on registered flights (docs/design.md 17.27): stairs_prior_publisher's obstacle grid
                       (/terrain/flight_obstacles, >= 50 = obstacle). Those cells are published 100 (a wall, inflated) after every
                       merge rule; a cell whose mark ends loses the lethal live value written meanwhile. '' = off
                       (haechi.launch.py: unless stairs_obstacle:=true)
 """
-import array
 import os
 
 import numpy as np
@@ -94,7 +83,6 @@ DROP_MEMORY_PARAMS = {
     "drop_forget_s": ("forget_s", 0.0),
 }
 DROP_FRESH_S = 1.0   # a drop grid older than this (node clock) says nothing about the local grid being merged
-LEVEL_PERIOD_S = 1.0  # live level map: build + publish period (docs/design.md 17.6.1)
 
 
 def flight_obstacle_cells(a, ax0, ay0, ares, ox, oy, res, shape):
@@ -162,10 +150,6 @@ class TerrainGlobal(Node):
         drop_numbers.update(drop_memory_rate_hz=5.0, drop_memory_crop=10.5, drop_far_cost=89)
         for name, default in drop_numbers.items():
             self.declare_parameter(name, default, ParameterDescriptor(dynamic_typing=True))
-        # Live level map (docs/design.md 17.6.1): heights seen while navigating only, nothing from the mapping run
-        self.declare_parameter("level_topic", "/terrain/level_map")
-        self.declare_parameter("level_source_topic", "/elevation_mapping_node/elevation_map_raw")
-        self.declare_parameter("level_max_cells", 1500)          # = haechi_terrain.levels.MAX_CELLS (300 m at 0.20 m)
         # Obstacles on registered flights (docs/design.md 17.27): stairs_prior_publisher's marks ('' = off)
         self.declare_parameter("flight_obstacle_topic", "")
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -206,7 +190,6 @@ class TerrainGlobal(Node):
         self.drop_far_cost = int(g("drop_far_cost"))
         self.drop_pub = None
         self.n_drop = self.drop_new = self.drop_released = 0
-        self.levels = None       # the live level map (haechi_terrain.levels.LiveLevelMap); None = off
         self.fobs = None         # bool on the /map geometry: an obstacle stands on a registered flight there; None = none
         self.fobs_msg = None     # the last obstacle grid (kept for a /map that arrives later or changes)
         tl = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -221,8 +204,6 @@ class TerrainGlobal(Node):
             "%.0f s" % self.lethal_forget if self.lethal_forget > 0 and self.mode != "max" else "never"))
         if self.drop_topic:
             self._init_drop(g)
-        if str(g("level_topic")) and str(g("level_source_topic")):
-            self._init_levels(g, tl)
         if str(g("flight_obstacle_topic")):
             self.create_subscription(OccupancyGrid, str(g("flight_obstacle_topic")), self.on_flight_obstacles, tl)
             self.get_logger().info("obstacles on registered flights: %s -> a wall (100) in %s" % (
@@ -248,24 +229,6 @@ class TerrainGlobal(Node):
             self.create_timer(1.0 / rate, self.publish_drop_memory)
         self.get_logger().info("drop memory: %s -> confirm %d/%.1f s, release %d, apply %s" % (
             self.drop_topic, int(kw["confirm_votes"]), float(kw["confirm_window_s"]), int(kw["release_votes"]), self.drop_apply))
-
-    def _init_levels(self, g, qos):
-        """Live level map: the mapper's elevation in, the 0.20 m level grid out (docs/design.md 17.6.1)."""
-        # imported only when used: off needs nothing new
-        from grid_map_msgs.msg import GridMap
-        from haechi_terrain import levels
-        self.levels_mod = levels
-        self.levels = levels.LiveLevelMap(max_cells=int(g("level_max_cells")), log=self.get_logger().warn)
-        self.level_frame = None  # frame of the elevation map (= the map frame)
-        self.level_geom = None   # (frame, x0, y0, z0, res, h, w) of the last level grid sent: a reset re-sends it all unknown
-        self.n_level = 0
-        self.level_pub = self.create_publisher(OccupancyGrid, str(g("level_topic")), qos)
-        # best effort depth 1, like the other GridMap readers: a late map is replaced, never queued behind the 5 Hz stream
-        self.create_subscription(GridMap, str(g("level_source_topic")), self.on_level_source,
-                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
-        self.create_timer(LEVEL_PERIOD_S, self.publish_levels)
-        self.get_logger().info("live level map: %s 'elevation' -> %s every %.1f s (%.2f m cells, at most %d a side)" % (
-            g("level_source_topic"), g("level_topic"), LEVEL_PERIOD_S, levels.CELL, self.levels.max_cells))
 
     def _load_prior(self, path, cap):
         if not path:
@@ -489,80 +452,17 @@ class TerrainGlobal(Node):
         m.data = a.ravel().tolist()
         self.drop_pub.publish(m)
 
-    def on_level_source(self, m):
-        """One elevation map (5 Hz) into the live level map: every finite height overwrites the stored one."""
-        frame = m.header.frame_id
-        if self.map is not None and frame and self.frame and frame != self.frame:
-            self.get_logger().warn("level map: elevation map in frame '%s', the map is '%s': ignored" % (frame, self.frame),
-                                   throttle_duration_sec=5.0)
-            return
-        try:
-            layer = self.levels_mod.gridmap_layer(m, "elevation")
-            if layer is None:
-                self.get_logger().warn("level map: %s has no 'elevation' layer" % self.get_parameter("level_source_topic").value,
-                                       throttle_duration_sec=30.0)
-                return
-            self.levels.update(*layer)
-        except Exception as e:
-            # an add-on like the drop memory: a bad message must not take the node, and with it the global grid, down
-            self.get_logger().error("level map: elevation map not used: %s" % e, throttle_duration_sec=5.0)
-            return
-        self.level_frame = frame or self.level_frame
-
-    def publish_levels(self):
-        """The 0.20 m level grid of everything seen so far (docs/design.md 17.6.1 format), every LEVEL_PERIOD_S."""
-        try:
-            lm = self.levels.build()
-            if lm is None or not self.level_frame:
-                return       # empty (nothing seen since the start or the last reset, which sent it all unknown): nothing
-            v, z0, n_out = self.levels_mod.quantize(lm.z)
-            self._send_levels(self.level_frame, lm.x0, lm.y0, z0, lm.res, v)
-        except Exception as e:
-            # an add-on like the drop memory: a failure must not take the node, and with it the global grid and the drop
-            # memory, down; the planner keeps the last level map
-            self.get_logger().error("level map: not published: %s" % e, throttle_duration_sec=5.0)
-            return
-        self.n_level += 1
-        if self.n_level % 60 == 1:
-            self.get_logger().info("level map: %dx%d @ %.2f m, %d known cells, z0 %.2f m%s" % (
-                v.shape[1], v.shape[0], lm.res, int((v >= 0).sum()), z0,
-                "" if not n_out else ", %d cells more than 10 m above z0 left unknown" % n_out))
-
-    def _send_levels(self, frame, x0, y0, z0, res, v):
-        """Publish the level grid v (int8 (h, w), -1 unknown; lower-left corner x0, y0; origin z z0; cell side res)."""
-        m = OccupancyGrid(); m.header.frame_id = frame; m.header.stamp = self.get_clock().now().to_msg()
-        m.info.resolution = float(res); m.info.width = int(v.shape[1]); m.info.height = int(v.shape[0])
-        m.info.origin.position.x = float(x0); m.info.origin.position.y = float(y0); m.info.origin.position.z = float(z0)
-        m.info.origin.orientation.w = 1.0
-        m.data = array.array("b", np.ascontiguousarray(v, np.int8).tobytes())
-        self.level_pub.publish(m)
-        self.level_geom = (frame, float(x0), float(y0), float(z0), float(res), int(v.shape[0]), int(v.shape[1]))
-
-    def _clear_levels(self):
-        """Forget the live level map and publish it once all unknown, on the last geometry sent (1 x 1 when none was), so
-        that the planner drops the old levels now instead of keeping them until cells are known again."""
-        self.levels.clear()
-        frame, x0, y0, z0, res, h, w = self.level_geom or (
-            self.level_frame or (self.frame if self.map is not None else ""), 0.0, 0.0, 0.0, self.levels_mod.CELL, 1, 1)
-        try:
-            self._send_levels(frame, x0, y0, z0, res, np.full((h, w), -1, np.int8))
-        except Exception as e:
-            self.get_logger().error("level map: the cleared map was not published: %s" % e)
-
     def now_s(self):
         """Node clock: wall time on the robot, /clock in a bag replay or the sim, so forget_s means the same everywhere."""
         return self.get_clock().now().nanoseconds * 1e-9
 
     def on_reset(self, req, res):
-        """Forget the accumulated LIVE terrain, the drop memory and the live level map (called with the elevation map's clear_map, e.g. after the SLAM init pose); the prior stays."""
+        """Forget the accumulated LIVE terrain and the drop memory (called with the elevation map's clear_map, e.g. after the SLAM init pose); the prior stays."""
         if self.terr is not None:
             self.terr[:] = -1; self.seen[:] = 0.0; self.lseen[:] = np.nan
         if self.dmem is not None:
             self.dmem.reset()
             self.get_logger().info("drop memory cleared")
-        if self.levels is not None:
-            self._clear_levels()
-            self.get_logger().info("live level map cleared (published all unknown)")
         res.success = True; res.message = "terrain memory cleared"
         self.get_logger().info("terrain memory cleared")
         return res
