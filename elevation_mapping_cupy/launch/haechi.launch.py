@@ -63,6 +63,12 @@ def _find_key(d, key):
     return None
 
 
+def _stairs_number(name, cfg):
+    """Launch argument `name` as a double parameter; an empty argument is the value of stairs.yaml (cfg)."""
+    return ParameterValue(PythonExpression(
+        ["'", LaunchConfiguration(name), "'.strip() or '", str(float(cfg[name])), "'"]), value_type=float)
+
+
 def generate_launch_description():
     share_dir = get_package_share_directory("elevation_mapping_cupy")
     core_param_path = os.path.join(share_dir, "config", "core", "core_param.yaml")
@@ -123,6 +129,7 @@ def generate_launch_description():
     pub_cfg = (stairs_cfg.get("stairs_prior_publisher") or {}).get("ros__parameters") or {}
     obstacle_source = str(pub_cfg.get("obstacle_source_topic") or "")
     obstacle_topic = str(pub_cfg.get("obstacle_topic") or "/terrain/flight_obstacles")
+    speed_cfg = stairs_cfg["terrain_speed_limit"]["ros__parameters"]
     # Drop guard wiring. The registered flights' full-width footprints come from stairs_prior_publisher (only with a
     # stairs map); the drop memory lives in terrain_global_node (only with global_grid). Numbers from stairs.yaml, typed
     # here because the C++ node refuses an int where it declared a double.
@@ -144,13 +151,6 @@ def generate_launch_description():
     speed_limit_on = PythonExpression(["'", speed_limit, "'.strip().lower() not in ('false', '0')"])
     gates_topic = str(((stairs_cfg.get("stairs_prior_publisher") or {}).get("ros__parameters") or {}).get("gates_topic") or "")
     speed_gates_topic = PythonExpression(["'" + gates_topic + "' if ", stairs_map_on, " else ''"])
-    # Live level map (docs/design.md 17.6.1): only the Nav2 LevelRoutePlanner reads it, together with the flight gates, so
-    # it exists only with a stairs map, like the gates. Otherwise terrain_global_node gets '' for both topics and does not
-    # subscribe to the mapper's full elevation_map_raw (which the mapper then does not publish).
-    level_topic = str(drop_memory_params.get("level_topic", "/terrain/level_map") or "")
-    level_source_topic = str(drop_memory_params.get("level_source_topic", "/elevation_mapping_node/elevation_map_raw") or "")
-    level_map_topic = PythonExpression(["'" + level_topic + "' if ", stairs_map_on, " else ''"])
-    level_map_source = PythonExpression(["'" + level_source_topic + "' if ", stairs_map_on, " else ''"])
 
     x, y, z = CAMERA_TRANSLATION
     roll, pitch, yaw = (math.radians(v) for v in CAMERA_RPY_DEG)
@@ -208,7 +208,7 @@ def generate_launch_description():
 
     # Self-body cut, the same polygon navi_lidar v0.6.4 applies at merge time
     # (footprint, horizontal, z-independent), for bags recorded before that
-    # version existed; on the robot it is redundant and off. The box is
+    # version existed; on the robot it repeats navi_lidar's cut. The box is
     # navi's haechi footprint in lidar_frame: nav2.footprint (base_link)
     # shifted by odom_2d_to_base_link (+0.23, -0.105), i.e. x -0.53..0.77,
     # y -0.38..0.18 -- 1.30 x 0.56 m, measured 2026-09-16. It runs inside
@@ -377,6 +377,8 @@ def generate_launch_description():
                                   # obstacles on the flights: stairs.yaml's topic, then the switch (stairs_obstacle)
                                   "obstacle_source_topic": PythonExpression(["'" + obstacle_source + "' if ", obstacle_on, " else ''"]),
                                   "obstacle_apply": ParameterValue(obstacle_apply, value_type=bool),
+                                  "obstacle_onset_far_s": _stairs_number("obstacle_onset_far_s", pub_cfg),
+                                  "obstacle_tol_min": _stairs_number("obstacle_tol_min", pub_cfg),
                                   # the mapper's standing plane under the body is not a measurement of the flight
                                   "body_polygon": body_polygon if body_polygon else [0.0], "body_frame": "lidar_frame"}],
     )
@@ -390,7 +392,9 @@ def generate_launch_description():
         condition=IfCondition(speed_limit_on),
         parameters=[stairs_yaml, {"use_sim_time": use_sim_time, "mode": ParameterValue(speed_limit, value_type=str),
                                   "drop_topic": PythonExpression(["'" + DROP_GRID_TOPIC + "' if ", drop_on, " else ''"]),
-                                  "gates_topic": speed_gates_topic, **speed_footprint}],
+                                  "gates_topic": speed_gates_topic,
+                                  "flight_limit": _stairs_number("flight_limit", speed_cfg),
+                                  "drop_limit": _stairs_number("drop_limit", speed_cfg), **speed_footprint}],
     )
 
     # MAPPING: register the stairs the robot walks (trajectory + accumulated clouds -> map_stairs.yaml/png in prior_out_dir)
@@ -437,9 +441,6 @@ def generate_launch_description():
                      "drop_topic": PythonExpression(["'" + DROP_GRID_TOPIC + "' if ", drop_on, " else ''"]),
                      "drop_apply": ParameterValue(drop_apply, value_type=bool),
                      "drop_memory_topic": DROP_MEMORY_TOPIC,
-                     # live level map: only with a stairs map (overrides stairs.yaml's topics above)
-                     "level_topic": level_map_topic,
-                     "level_source_topic": level_map_source,
                      # obstacles on registered flights: a wall in the global grid (stairs_obstacle:=true only)
                      "flight_obstacle_topic": PythonExpression(["'" + obstacle_topic + "' if ", obstacle_apply, " else ''"])}],
     )
@@ -618,6 +619,10 @@ def generate_launch_description():
                                               "stairs_map). Default log until checked on the robot: true = lethal in "
                                               "/terrain/local_grid and a wall in /terrain/global_grid, log = "
                                               "/terrain/flight_obstacles and the log only, false = off."),
+            DeclareLaunchArgument("obstacle_onset_far_s", default_value="",
+                                  description="stairs_prior_publisher obstacle_onset_far_s (s). Empty = stairs.yaml."),
+            DeclareLaunchArgument("obstacle_tol_min", default_value="",
+                                  description="stairs_prior_publisher obstacle_tol_min (m). Empty = stairs.yaml."),
             DeclareLaunchArgument("stairs_record", default_value="true",
                                   description="With prior_record:=true also register the walked stairs (map_stairs.yaml/png in prior_out_dir)."),
             DeclareLaunchArgument("terrain_forget_s", default_value="0.0",
@@ -640,6 +645,10 @@ def generate_launch_description():
                                               "until checked on the robot: true = terrain_speed_limit sends /speed_limit (0.25-0.30 m/s "
                                               "near flights, drops ahead, sideways/backwards, after a stop, on stale inputs); log = "
                                               "only /terrain/speed_limit_state, the speed untouched; false = no node."),
+            DeclareLaunchArgument("flight_limit", default_value="",
+                                  description="terrain_speed_limit flight_limit (m/s). Empty = stairs.yaml."),
+            DeclareLaunchArgument("drop_limit", default_value="",
+                                  description="terrain_speed_limit drop_limit (m/s). Empty = stairs.yaml."),
             DeclareLaunchArgument("scan_in", default_value="/scan"),
             DeclareLaunchArgument("scan_out", default_value="/scan_nav"),
             DeclareLaunchArgument("audit", default_value="false",
