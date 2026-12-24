@@ -1,24 +1,17 @@
 #!/usr/bin/env python3
 """Drop the laser beams that end on a known stair flight before Nav2 sees them (/scan -> /scan_nav).
 
-/scan is patchwork++'s non-ground cloud flattened to a LaserScan in a band from the ground up to +0.30 m above the
-sensor. On a flight the risers ahead and the landing above the robot are 'non-ground' inside that band, so the global
-obstacle layer marks the flight lethal and the collision monitor stops the robot at the first riser, whatever the
-terrain grid says. This node removes exactly those returns: a beam whose endpoint falls in a stairs cell (the
-terrain_grid_node stairs grid: registered stairs = 70) is set to +inf,
-dilated by dilate_cells. +inf (not NaN) because the collision monitor ignores out-of-range values and the obstacle
-layer (inf_is_valid: true) uses them as clearing rays, so marks left from before the flight was recognised are wiped.
-On a stair segment the 2D scan itself is unreliable: its height band is fixed in odom_2d (not relative to the ground
-under the robot) and patchwork's ground fit breaks on the steps, so from flight A-1 the whole lower floor (z -0.73, at
-the band edge) came through as obstacles and the global planner found no path down (sim D1, 2026-10-29). So while
-stairs_reclear reports the robot on a stair segment (/terrain/on_stairs; defer_on_stairs), beams ending on a cell the terrain grid calls traversable
-(/terrain/local_grid < free_below) are dropped as well: the elevation map, which judges height relative to the ground,
-decides there; walls and other cells it keeps lethal still pass.
-Everything else passes untouched; with no fresh stairs grid (stale_s) the scan is republished unchanged, so Nav2
-always has /scan_nav.
+/scan is patchwork++'s non-ground cloud flattened in a height band fixed to the sensor. On a flight the risers and the
+landing ahead fall in that band: the obstacle layer would mark the flight lethal and the collision monitor would stop the
+robot at the first riser. A beam that ends in a stairs cell (stairs_topic >= min_band, dilated by dilate_cells) is therefore
+set to +inf, not NaN: the collision monitor ignores out-of-range values and the obstacle layer (inf_is_valid: true) uses them
+as clearing rays.
+defer_on_stairs: while the robot is on a stair segment (/terrain/on_stairs) the band also catches the floor below, so only
+beams that end on a wall of /map pass; without a /map, beams that end where the terrain grid is < free_below are dropped.
+With no fresh stairs grid (stale_s) the scan is republished unchanged, so Nav2 always has /scan_nav.
 
-QoS: /scan is published best-effort (SensorDataQoS) and Nav2 subscribes best-effort; this node uses the same profile
-on both sides (a reliable subscriber would never match and the collision monitor would silently ignore the source).
+QoS: best-effort (SensorDataQoS) on both sides, like the /scan publisher and Nav2; a reliable subscriber would never match and
+the collision monitor would silently ignore the source.
 
   ros2 run elevation_mapping_cupy stairs_scan_filter.py --ros-args -p scan_in:=/scan -p scan_out:=/scan_nav
 """
@@ -50,18 +43,15 @@ class StairsScanFilter(Node):
         self.terrain_topic = self.declare_parameter("terrain_topic", "/terrain/local_grid").value
         self.terrain = None
         self.n_defer = 0
-        # "robot on a stair segment" is judged once, by stairs_reclear (/terrain/on_stairs, 5 Hz); stale -> not on stairs
+        # (node time [s], on a stair segment), judged by stairs_reclear; older than stale_s = not on stairs
         self.on_stairs = (0.0, False)
         self.create_subscription(Bool, self.declare_parameter("on_stairs_topic", "/terrain/on_stairs").value,
                                  lambda m: setattr(self, "on_stairs", (self.now_s(), bool(m.data))), 1)
         self.tf = tf2_ros.Buffer(); self.tfl = tf2_ros.TransformListener(self.tf, self)
-        self.masks = {}                                    # topic -> (stamp_s, mask, ox, oy, res)
+        self.masks = {}                                    # key -> (node time [s], mask, ox, oy, res, frame)
         self.create_subscription(OccupancyGrid, self.stairs_topic, lambda m: self.on_grid(m, "local"), 1)
         q = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, self.terrain_topic, self.on_terrain, 1)
-        # nav2 /map (walls = 100): while on stairs every beam that does not end on a map wall is dropped - the fixed-height
-        # 2D band marks the lower floor / stale terrain when the robot is on a flight (bag test 2026-10-29: 39 obstacle-layer
-        # cells on the B terrace, none of them walls)
         self.map = None
         self.create_subscription(OccupancyGrid, self.declare_parameter("map_topic", "/map").value, self.on_map, q)
         self.pub = self.create_publisher(LaserScan, self.scan_out, qos_profile_sensor_data)
@@ -101,10 +91,9 @@ class StairsScanFilter(Node):
         live = [v for v in self.masks.values() if self.now_s() - v[0] <= self.stale_s]
         if self.enabled and live:
             frame = live[0][5] or "map"
-            # No timeout: the TF listener runs on this single-threaded node, so a blocking wait cannot receive the
-            # transform it waits for; it always ran out (+50 ms per scan) and the collision monitor (source_timeout
-            # 0.3 s) then dropped /scan_nav in ~95 % of its cycles (Isaac 2026-11-19). The grid frame moves slowly
-            # against the scan frame (map vs odom_2d), so the latest TF is a fine fallback.
+            # No timeout: the TF listener runs on this single-threaded node, so a wait always runs out, and the late scans
+            # exceed the collision monitor's source_timeout. The latest TF is a fine fallback: map moves slowly against
+            # the scan frame.
             try:
                 t = self.tf.lookup_transform(frame, s.header.frame_id, rclpy.time.Time.from_msg(s.header.stamp))
             except Exception:
@@ -127,7 +116,7 @@ class StairsScanFilter(Node):
                 t_on, on_stairs = self.on_stairs
                 on_stairs = on_stairs and (self.now_s() - t_on <= self.stale_s)
                 if self.defer and on_stairs:
-                    if self.map is not None:              # keep only beams that end on a map wall
+                    if self.map is not None:
                         wmask, mox, moy, mres = self.map
                         d2 = fin & ~drop & ~self.lookup(wmask, mox, moy, mres, X, Y)
                         self.n_defer += int(d2.sum()); drop |= d2

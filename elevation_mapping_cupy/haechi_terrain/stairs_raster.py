@@ -1,7 +1,8 @@
-"""Rasterise the stairs registered at mapping time (map_stairs.yaml) into an OccupancyGrid (>= 50 = stair segment).
+"""Rasterise the stairs registered at mapping time (map_stairs.yaml). What a segment is and why walls are cut: docstring of
+scripts/stairs_prior_publisher.py.
 
-Used by scripts/stairs_prior_publisher.py (the node that publishes it for terrain_grid_node) and by terrain_map (the bake
-of the registered stairs into map_terrain). What a segment is and why walls are cut: see the node's docstring.
+Ramp lanes are flights too (kind 'ramp', n = 2, tread = run - 0.20: the same end formula). Optional keys of a flight:
+lateral_margin (its own, smaller margin) and top_to (1-based: the flight it shares a hump top with).
 """
 import json
 import os
@@ -22,8 +23,20 @@ def s_end(f):
     return f["s0"] + (f["n"] - 1) * f["tread"] + 0.20
 
 
+def _lm(f, lateral_margin):
+    return min(lateral_margin, float(f["lateral_margin"])) if "lateral_margin" in f else lateral_margin
+
+
+def _traj_strip(f, traj_half):
+    """A trajectory-only flight cut to +-traj_half around the walked line (l = 0), no margin (docs/design.md 17.4: its
+    registered width can cover the open side of a narrow flight); any other flight, or traj_half <= 0, as it is."""
+    if traj_half <= 0.0 or f.get("source") != "trajectory":
+        return f
+    return dict(f, l_lo=max(f["l_lo"], -traj_half), l_hi=min(f["l_hi"], traj_half), lateral_margin=0.0)
+
+
 def wall_mask(map_yaml, X, Y, margin):
-    """True where the SLAM 2D map is occupied within `margin` (m) of the cell (X, Y)."""
+    """True where the SLAM 2D map is occupied within `margin` [m] of (X, Y)."""
     import yaml
     from PIL import Image
     from scipy import ndimage
@@ -41,10 +54,11 @@ def wall_mask(map_yaml, X, Y, margin):
 
 
 def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, flight_margin=0.3, lateral_margin=0.25,
-              map_yaml="", wall_margin=0.15):
-    """flight_margin: every flight footprint is extended this far along its axis at both ends. The mapping-time fit places
-    the first riser within 1.5-13 cm and the axis within 0-10 deg of the offline reference (1f bag): unextended, the riser
-    edge cells it missed stayed lethal and stopped the robot on the A-2/A-3 landing (sim, 2026-10-29)."""
+              map_yaml="", wall_margin=0.15, traj_half=0.41):
+    """(grid int8 H x W, 100 = stair segment, x0, y0 its lower-left corner [m], number of landings, cells cut as wall).
+    flight_margin extends every flight along its axis at both ends: the fit misses the first riser by up to 0.13 m, and riser
+    cells outside the raster stay lethal."""
+    flights = [_traj_strip(f, traj_half) for f in flights]
     start_x = {}; end_x = {}
     groups = [[i - 1 for i in sc["flights"]] for sc in staircases] or [[i] for i in range(len(flights))]
     for ids in groups:
@@ -67,9 +81,10 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
     for k, f in enumerate(flights):
         p0, ax, lat = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
         s = (X - p0[0]) * ax[0] + (Y - p0[1]) * ax[1]; l = (X - p0[0]) * lat[0] + (Y - p0[1]) * lat[1]
-        grid[(s >= f["s0"] - start_x.get(k, 0.0)) & (s <= s_end(f) + end_x.get(k, 0.0)) & (l >= f["l_lo"] + lateral_margin) & (l <= f["l_hi"] - lateral_margin)] = 100
+        lm = _lm(f, lateral_margin)
+        grid[(s >= f["s0"] - start_x.get(k, 0.0)) & (s <= s_end(f) + end_x.get(k, 0.0)) & (l >= f["l_lo"] + lm) & (l <= f["l_hi"] - lm)] = 100
     P = np.stack([X.ravel(), Y.ravel()], 1); n_land = 0
-    land = np.zeros((H, W), bool)                          # landings: part of the staircase core (see wall cut below)
+    land = np.zeros((H, W), bool)
     for ids in groups:
         for i, j in zip(ids, ids[1:]):
             fa, fb = flights[i], flights[j]
@@ -79,19 +94,97 @@ def rasterise(flights, staircases, res=0.05, end_margin=1.0, max_landing=2.5, fl
             if np.linalg.norm(bot - top) > max_landing:
                 continue
             e = [(pb + lb * fb["l_lo"] - pa) @ la, (pb + lb * fb["l_hi"] - pa) @ la]
-            lo, hi = max(fa["l_lo"], min(e)) + lateral_margin, min(fa["l_hi"], max(e)) - lateral_margin
+            ma, mb = _lm(fa, lateral_margin), _lm(fb, lateral_margin)
+            lo, hi = max(fa["l_lo"] + ma, min(e) + mb), min(fa["l_hi"] - ma, max(e) - mb)
             if hi - lo < 0.5:
                 continue
             ta = (top - pa) @ la; tb = (bot - pa) @ la
             poly = [top + la * (lo - ta), top + la * (hi - ta), bot + la * (hi - tb), bot + la * (lo - tb)]
             lm = MPath(np.array(poly)).contains_points(P).reshape(H, W); grid[lm] = 100; land |= lm; n_land += 1
+    # hump tops (stairs_fit.hump_tops): the level stretch between two crests is core like a landing
+    for i, f in enumerate(flights):
+        j = f.get("top_to")
+        if not j or not 1 <= j <= len(flights) or j - 1 == i:
+            continue
+        g = flights[j - 1]
+        pa, axa, la = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
+        pb, axb, lb = np.array(g["p0"]), np.array(g["axis"]), np.array(g["lat"])
+        ta = pa + axa * s_end(f); tb = pb + axb * s_end(g); ma, mb = _lm(f, lateral_margin), _lm(g, lateral_margin)
+        ea = [ta + la * (f["l_lo"] + ma), ta + la * (f["l_hi"] - ma)]
+        eb = [tb + lb * (g["l_lo"] + mb), tb + lb * (g["l_hi"] - mb)]
+        if la @ lb > 0:                                    # same-sense lats: reversed, or the polygon crosses itself
+            eb = eb[::-1]
+        lm = MPath(np.array([ea[0], ea[1], eb[0], eb[1]])).contains_points(P).reshape(H, W); grid[lm] = 100; land |= lm; n_land += 1
     n_wall = 0
     if map_yaml and os.path.isfile(map_yaml):
-        core = land.copy()                                 # flights + landings: the 2D map draws risers/landing edges occupied there
+        core = land.copy()                                 # never cut: the 2D map draws risers and landing edges as occupied
         for f in flights:
             p0, ax, lat = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
             s = (X - p0[0]) * ax[0] + (Y - p0[1]) * ax[1]; l = (X - p0[0]) * lat[0] + (Y - p0[1]) * lat[1]
-            core |= (s >= f["s0"] - 0.1) & (s <= s_end(f) + 0.1) & (l >= f["l_lo"] + lateral_margin) & (l <= f["l_hi"] - lateral_margin)
+            core |= (s >= f["s0"] - 0.1) & (s <= s_end(f) + 0.1) & (l >= f["l_lo"] + _lm(f, lateral_margin)) & (l <= f["l_hi"] - _lm(f, lateral_margin))
         w = wall_mask(map_yaml, X, Y, wall_margin) & ~core
         n_wall = int((w & (grid >= 50)).sum()); grid[w] = 0
     return grid, x0, y0, n_land, n_wall
+
+
+def flight_footprints(flights, x0, y0, shape, res, flight_margin=0.3, inset=0.0, foot_margin=None, traj_half=0.41):
+    """Stairs lane of the drop guard (docs/design.md sections 7 and 16): bool H x W on the grid (x0, y0 lower-left corner [m],
+    shape (H, W), res [m]). Inside it terrain_grid_node ignores live drops: from above a registered flight reads as one.
+      - Width: the fitted one less `inset`, NOT the prior's narrower strip (lateral_margin), or a narrow flight could not be
+        entered from above. The lethal band of an open side reaches 0.40 m beyond the real edge (drop_filter band_down): a
+        lane that overshoots the edge by e leaves 0.40 - e of it.
+      - A trajectory-only flight gets at most traj_half around the walked line (0.41 m = half of stairs_fit's strip_min):
+        its real width is unknown, and a wider lane would leave an open side unguarded.
+      - foot_margin (None = flight_margin) may be longer: the band of the drop down a flight reaches onto the floor past its
+        foot (s0 is the lower end), not past its top.
+    Deliberately without end_margin, landings and hump tops: a drop there is a real drop."""
+    H, W = shape
+    yy, xx = np.mgrid[0:H, 0:W]
+    X = x0 + (xx + 0.5) * res; Y = y0 + (yy + 0.5) * res
+    foot = flight_margin if foot_margin is None else foot_margin
+    lane = np.zeros((H, W), bool)
+    for f in flights:
+        p0, ax, lat = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
+        s = (X - p0[0]) * ax[0] + (Y - p0[1]) * ax[1]; l = (X - p0[0]) * lat[0] + (Y - p0[1]) * lat[1]
+        lo, hi = f["l_lo"] + inset, f["l_hi"] - inset
+        if f.get("source") == "trajectory":
+            c = 0.5 * (f["l_lo"] + f["l_hi"])
+            lo, hi = max(lo, c - traj_half), min(hi, c + traj_half)
+        lane |= (s >= f["s0"] - foot) & (s <= s_end(f) + flight_margin) & (l >= lo) & (l <= hi)
+    return lane
+
+
+def flight_skirt(flights, x0, y0, shape, res, width, cost=89, gap=0.15, foot=0.5, edge_clear=0.41, core=0.10, occupied=None):
+    """Routing rule of the GLOBAL grid (docs/design.md section 16.4), not a guard: a registered flight is entered and left
+    through its two ends. int8 H x W, 0 = nothing, lengths in m, from `foot` below the foot line to the head line:
+      - skirt: on both sides a strip `width` wide at `cost`, starting `gap` outside the registered width.
+      - edge clearance: 0 within half width - `edge_clear` (body half width 0.31 + 0.10) of the centre line, at least `core`,
+        rising linearly to `cost` at the strip; else the route runs diagonally down the flight with the body over the edge.
+        A trajectory-only flight (width unknown) gets `core`.
+    `occupied` (bool H x W, the walls of the nav map): a strip stops at the first wall seen from the flight, so a corridor
+    behind it is not charged."""
+    H, W = shape
+    yy, xx = np.mgrid[0:H, 0:W]
+    X = x0 + (xx + 0.5) * res; Y = y0 + (yy + 0.5) * res
+    out = np.zeros((H, W), np.int8)
+    for f in flights:
+        p0, ax, lat = np.array(f["p0"]), np.array(f["axis"]), np.array(f["lat"])
+        s = (X - p0[0]) * ax[0] + (Y - p0[1]) * ax[1]; l = (X - p0[0]) * lat[0] + (Y - p0[1]) * lat[1]
+        along = (s >= f["s0"] - foot) & (s <= s_end(f))
+        c = 0.5 * (f["l_lo"] + f["l_hi"]); half = 0.5 * (f["l_hi"] - f["l_lo"]) + gap
+        free = core if f.get("source") == "trajectory" else max(0.5 * (f["l_hi"] - f["l_lo"]) - edge_clear, core)
+        ramp = np.clip((np.abs(l - c) - free) / max(half - free, 1e-6), 0.0, 1.0)
+        inside = along & (np.abs(l - c) <= half)
+        out[inside] = np.maximum(out[inside], np.round(cost * ramp[inside]).astype(np.int8))
+        for edge, sign in ((f["l_hi"], 1.0), (f["l_lo"], -1.0)):
+            d = sign * (l - edge)                                   # distance outside this edge
+            m = along & (d > gap) & (d <= gap + width)
+            if occupied is not None and m.any():
+                ii, jj = np.nonzero(m); dd = d[ii, jj]; hit = np.zeros(len(ii), bool)
+                for back in np.arange(0.0, gap + width + res, res):      # from the cell back to the edge
+                    bx = X[ii, jj] - sign * lat[0] * back; by = Y[ii, jj] - sign * lat[1] * back
+                    bi = np.clip(((by - y0) / res).astype(int), 0, H - 1); bj = np.clip(((bx - x0) / res).astype(int), 0, W - 1)
+                    hit |= (back <= dd) & occupied[bi, bj]
+                m[ii[hit], jj[hit]] = False
+            out[m] = cost
+    return out

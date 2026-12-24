@@ -1,18 +1,13 @@
-# haechi navigation terrain-analysis chain: what the local costmap needs.
-#
-# slope / step / roughness / stair_step -> drivability -> safety (camera veto folded in).
-#
-# TODO(measure): limits below are the quadruped envelope pending real trials --
-# especially max step, which depends on gait, not just leg reach.
+# slope / step / roughness / stair_step -> drivability -> safety (camera veto folded in)
 slope_filter:
   enable: True
   fill_nan: False
   is_height_layer: False
   layer_name: "slope"                       # degrees
   extra_params:
-    window_size: 5                          # was 3: central differences on a 3x3 mean at 0.05 m trip 27 deg on 2.5 cm of noise
+    window_size: 5                          # cells; 3 reads 27 deg on 2.5 cm of noise
     min_valid_ratio: 0.5
-    min_samples: 3                          # cells measured by < 3 clouds are unknown, not judged (2026-11-04, see roughness_filter)
+    min_samples: 3                          # cells measured by fewer clouds are unknown, not judged (see roughness_filter)
 step_filter:
   enable: True
   fill_nan: False
@@ -20,8 +15,8 @@ step_filter:
   layer_name: "step"                        # meters
   extra_params:
     window_size: 5                          # 0.25 m reach at 0.05 m cells
-    min_valid_count: 10                     # was 4: a span computed from 4 of 25 cells is noise (2026-10-20 audit)
-    median_size: 3                          # 3x3 median before max-min: single spiked cells no longer read as risers
+    min_valid_count: 10                     # of 25 cells; a span from fewer is noise
+    median_size: 3                          # median before max-min: a single spiked cell is not a riser
     min_samples: 3
 roughness_filter:
   enable: True
@@ -31,16 +26,11 @@ roughness_filter:
   extra_params:
     window_size: 5
     min_valid_count: 6
-    # min_samples (2026-11-04): a cell re-seeded by ONE return (after forget_map / the stairs short memory expiry, or seen
-    # once at a grazing angle) sits off its neighbours and read as rough: on the real 1F bag 50-68 % of the lethal cells
-    # within 4 m of the robot on a flight were roughness-condemned (26 % on the flat). Such cells are unknown until 3 clouds
-    # measured them (sample_count layer); unknown is passable for Nav2 (local: free, global: allow_unknown).
+    # a cell seeded by one return (after forget_map / short memory expiry) reads as rough: unknown until this many clouds
+    # measured it. Unknown is passable for Nav2 (local: free, global: allow_unknown)
     min_samples: 3
-# Climbable steps are traversable (2026-11-03, RAEM-style): one riser of <= step_climb between two levels with a coarse
-# slope <= slope_max_deg is a step the quadruped walks, whatever slope/roughness say about it. drivability lifts those
-# cells to override_value (0.5 -> safety 0.5 >= grid_threshold 0.4 -> free in the terrain grid). Walls, ledges, rubble
-# and vegetation fail the span / two-level tests and keep their verdict. See stair_step_filter.py. Synthetic check: a
-# 30 deg flight 67 % condemned -> 2 %, a 0.5 m ledge, a 45 deg ramp, vegetation and flat floor unchanged.
+# One riser <= step_climb between two levels with a coarse slope <= slope_max_deg is climbable, whatever slope / roughness
+# say: drivability lifts those cells to override_value, which must stay >= grid_threshold (0.4) to be free
 stair_step_filter:
   enable: True
   fill_nan: False
@@ -49,9 +39,9 @@ stair_step_filter:
   extra_params:
     window_size: 5                          # 0.25 m: at most one riser of a 0.3 m tread
     median_size: 3
-    coarse_window: 13                       # 0.65 m plane: two treads -> the flight's own slope (30 deg), not the riser's
-    step_climb: 0.30                        # platform envelope 30 cm stairs (user 2026-11-03; the D1 stepped 0.174 m in the sim); walls / ledges are taller
-    span_min: 0.06                          # below: flat noise, the normal filters decide
+    coarse_window: 13                       # 0.65 m plane over two treads: the flight's slope, not the riser's
+    step_climb: 0.30                        # m: platform envelope; walls / ledges are taller
+    span_min: 0.06                          # m: below is flat noise, the normal filters decide
     slope_max_deg: 35.0
     bimodal_min: 0.5                        # two-level ratio (1 = even split, 1/3 = heights spread evenly)
     min_valid_count: 10
@@ -63,24 +53,10 @@ drivability_filter:
   layer_name: "drivability"                 # 1 flat .. 0 at any limit
   extra_params:
     layers: ["slope", "step", "roughness"]
-    # step 0.20 -> 0.25, from the driven-ground audit on the real bag: over the
-    # grass-and-stone straight (arc 30-50 m of 183 m) the map condemned 78% of
-    # cells the robot had just walked across, and it did so at 1-2 m as well as
-    # far out, so it was not a range artefact. Median step on that ground was
-    # 0.145 at 1-2 m, which needs a limit above 0.242 to clear 0.4.
-    # Roughness 0.065 is what the three 2026-09-28 replays (A/B/C) actually
-    # ran with on the board; the audit's own flip count puts its effect at
-    # about 3.4k of 36k condemned driven cells, so it is kept as measured
-    # rather than re-measured. It is still the term that catches rubble.
-    # Platform envelope (AgiBot D1 MaxPro: 45 deg, 30 cm stairs). The
-    # 2026-09-28 sweep on the real bag, ground the robot then walked over:
-    # at [25, 0.25, 0.065] the grass stretch was 55% condemned and step
-    # alone barely moved it (0.40 -> 50%); slope was the term holding grass
-    # down. [45, 0.30, 0.08] gives grass 28%, near 12%, opening 13% of
-    # off-route cells (step p95 0.18 m, roughness p95 0.043). A 0.12 m curb
-    # passes this geometry; the roadway stays the semantic layer's job.
+    # [deg, m, m] per layer: platform envelope (AgiBot D1 MaxPro 45 deg, 30 cm stairs); tighter limits condemn grass the
+    # robot walks. A 0.12 m curb passes this geometry: keeping off the roadway is the semantic layer's job
     limits: [45.0, 0.30, 0.08]
-    override_layer: "stairlike"             # climbable steps: score raised to override_value (2026-11-03)
+    override_layer: "stairlike"             # climbable steps: score raised to override_value
     override_value: 0.5
 semantic_safety_filter:
   enable: True
@@ -89,27 +65,51 @@ semantic_safety_filter:
   layer_name: "safety"                      # 1 safe .. 0 forbidden
   extra_params:
     base_layer: "drivability"
-    # The camera's veto, when there is a camera: SAM-TP's traversability
-    # logit arrives as `untrav`. Run without semantics and the filter finds
-    # no hazard layer and hands the geometry straight back, which is the
-    # documented behaviour and the reason this can be enabled now -- the fan
-    # downstream reads `safety`, and without this filter haechi never had
-    # that layer, so the whole terrain-obstacle path was silently inert.
+    # camera veto (SAM-TP logit). Keep the filter enabled without a camera too: it then passes the geometry through, and
+    # downstream reads `safety`
     hazard_layers: ["untrav"]
     hazard_low: 1.0
     hazard_high: 3.0
     hazard_range: 4.0
-    # Consecutive camera observations a cell needs before its veto counts.
-    # Run D (2026-09-28, one frame): 8.3% of the cells the robot then walked
-    # over had been vetoed at least once, veto per frame median 433 / p95
-    # 3,046. Three observations is the first value tried against that.
-    # Counted per terrain publish. 3 at 3 Hz was ~1 s; the publisher now runs
-    # at 10 Hz (v0.2.5), so 10 keeps the same wall-clock persistence.
+    # consecutive terrain publishes before a veto counts: ~1 s at 10 Hz, scale with the publish rate
     persist_frames: 10
-    # The other direction: a cell the camera calls path with logit <= -2
-    # (untrav channel is -logit; confident path sits at -2..-5) and the
-    # geometry calls marginal (0.2 <= drivability < 0.5) is lifted to 0.5.
-    # Walls and drops (below 0.2) are never lifted.
+    # a cell the camera calls path (untrav <= rescue_logit; the channel is -logit) with drivability in
+    # [rescue_min_base, rescue_value) is lifted to rescue_value; walls and drops (below) never are
     rescue_logit: -2.0
     rescue_min_base: 0.2
     rescue_value: 0.5
+# Drop guard (docs/design.md section 3). Computed only when requested: haechi.launch.py does so when drop_guard is on.
+# Do NOT add "drop" to drivability_filter.layers: as one more lethal cell clearBody erases it next to the robot and the
+# global memory cannot tell it from a wall. A bad value here stops the mapper at start-up on purpose.
+drop_filter:
+  enable: True
+  fill_nan: False
+  is_height_layer: False
+  layer_name: "drop"                        # m on the band, 0.0 level re-observed, NaN no information
+  extra_params:
+    min_drop: 0.30                          # m: a drop the robot must not take
+    level_band: 0.25                        # m: edges within this of the ground under the robot (not planter / wall tops)
+    reach_height: 1.0                       # m: ... and edges of what that ground continues into (a ramp, its platform), +-this; 0 = off
+    reach_slope: 0.45                       # tan 24 deg: steepest slope the surface is followed over
+    reach_tol: 0.03                         # m: height noise on top of that between two cells
+    reach_dist: 4.0                         # m: how far the surface is followed
+    reach_range: 2.5                        # m: ... this close to the sensor (farther, height errors reach min_drop)
+    reach_min_drivability: 0.3              # cells with a lower drivability are not followed over
+    sensor_height: 0.74                     # m: lidar_frame above the ground; must match the robot profile
+    max_run: 2.5                            # m: walk across the shadow
+    band_up: 0.05                           # m: band onto the surface behind the edge
+    band_down: 0.40                         # m: band over the edge, >= front extension 0.28 + ring 0.04 + one cell
+    edge_gap: 0.20                          # m: band anchored at least this far before the first cell proven lower (< band_down)
+    edge_min_samples: 2                     # clouds an edge cell needs
+    release_min_samples: 3                  # clouds a cell needs to give release evidence
+    back_step: 0.10                         # m: surface two cells behind the edge at its height (drops thin low-wall tops)
+    face_min: 0.05                          # m: lower than this below the edge may hang on the cliff face
+    face_slope: 1.73                        # tan 60 deg: ... and below this slope from the edge
+    low_max_age: 3.0                        # s: a lower cell counts only if measured this recently (z jumps leave stale floors)
+    use_upper_bound: True                   # the shadow's upper bound proves the drop without seeing the floor
+    consistency: 0.5                        # a lower cell must lie beyond half the edge's own shadow length
+    consistency_min_range: 1.5              # m: edges closer than this skip the consistency test
+    ray_clearance: 0.15                     # m: evidence is ignored when ground on the ray to it stands this far above the ray (< min_drop)
+    ray_min_range: 2.5                      # m: ... for evidence at least this far from the sensor (body rocking)
+    release_radius: 0.10                    # m: 5 x 5 cells known and level around a release cell
+    release_step: 0.20                      # m: largest step inside that square; must stay below min_drop

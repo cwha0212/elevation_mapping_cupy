@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 """Replace Nav2's 2D map with the elevation stack's map_terrain.yaml (LOCALIZATION, only when a terrain prior is given).
 
-The robot's orchestrator loads <map_folder>/<map>/<submap>/map.yaml (the SLAM octomap pgm) into map_server when
-localization starts. With a terrain prior this node loads map_terrain.yaml from the same folder instead, so /map (and
-every static layer that reads it) carries the SLAM walls plus the terrain cost (terrain_map_merge.py). Started by
-haechi.launch.py when terrain_prior is non-empty; without a prior nothing runs and Nav2 keeps map.yaml.
+The orchestrator loads the SLAM map.yaml into map_server when localization starts; this node replaces it with
+map_terrain.yaml (SLAM walls + terrain cost, terrain_map_merge.py) from the same folder.
 
-  map2d_yaml       the file to load; empty = <dir of terrain_prior>/map_terrain.yaml
-  terrain_prior    the prior yaml (only used to find the folder and to build map_terrain.yaml if it is missing:
-                   terrain_map_merge.py on <dir>/map.yaml + the prior)
-  load_map_service /map_server/load_map (nav2_msgs/srv/LoadMap)
-  watch            true: keep watching /map; when it is replaced by another map (the orchestrator's map.yaml load
-                   at localization start, a later load_map) reload ours. A reload is attempted at most once per
-                   reload_cooldown_s so two loaders can never fight.
-  retry_s          period of the service wait / retry while map_server is not up or the load fails
+  map2d_yaml         the file to load; '' = <dir of terrain_prior>/map_terrain.yaml
+  terrain_prior      the prior yaml: gives the folder, and the source to build map_terrain.yaml from if it is missing
+  load_map_service   nav2_msgs/srv/LoadMap
+  watch              reload ours whenever /map is replaced by another map
+  reload_cooldown_s  at most one reload per this time [s], so two loaders can never fight
+  retry_s            retry period [s] while map_server is not up or the load fails
 """
 import os
 import time
@@ -46,9 +42,9 @@ class TerrainMapLoader(Node):
             self.get_logger().error("%s not found: Nav2 keeps the map it has" % yml)
             raise SystemExit(2)
         self.yml = os.path.abspath(yml)
-        self.sig = self._signature(self.yml)        # (width, height, origin x, y, res) of our map, to recognise it on /map
+        self.sig = self._signature(self.yml)        # (width, height, origin x, y, res)
         self.retry = float(g("retry_s")); self.cooldown = float(g("reload_cooldown_s"))
-        self.loaded_at = 0.0; self.loads = 0; self.pending = None; self.reload_due = None
+        self.loaded_at = 0.0; self.loads = 0; self.pending = None; self.reload_due = None; self.last_seen = None
         from nav2_msgs.srv import LoadMap
         self.LoadMap = LoadMap
         self.cli = self.create_client(LoadMap, str(g("load_map_service")))
@@ -59,9 +55,7 @@ class TerrainMapLoader(Node):
         self.last_try = 0.0
         self.get_logger().info("will load %s into %s%s" % (self.yml, g("load_map_service"), " and keep it there (watch)" if g("watch") else ""))
 
-    # ---- helpers ----
     def _build(self, yml, prior):
-        """map_terrain.yaml missing: make it from <dir>/map.yaml + the prior (haechi_terrain.terrain_map)."""
         d = os.path.dirname(yml); map_yaml = os.path.join(d, "map.yaml")
         if not os.path.isfile(map_yaml) or not os.path.isfile(prior):
             self.get_logger().warn("cannot build %s: need %s and %s" % (yml, map_yaml, prior)); return
@@ -79,27 +73,32 @@ class TerrainMapLoader(Node):
         w, h = Image.open(os.path.join(os.path.dirname(yml), y["image"])).size
         return (int(w), int(h), round(float(y["origin"][0]), 3), round(float(y["origin"][1]), 3), round(float(y["resolution"]), 4))
 
-    def _is_ours(self, m):
-        """Same geometry as our file and the same number of unknown cells as the map we loaded."""
-        if not hasattr(self, "unknown_n"):
-            return False
+    def _is_ours(self, seen):
+        """The unknown-cell count tells ours from map.yaml, which has the same geometry."""
+        return hasattr(self, "unknown_n") and seen == (self.sig, self.unknown_n)
+
+    def on_map(self, m):
         i = m.info
         geom = (int(i.width), int(i.height), round(i.origin.position.x, 3), round(i.origin.position.y, 3), round(i.resolution, 4))
-        return geom == self.sig and int(np.count_nonzero(np.array(m.data, np.int8) == -1)) == self.unknown_n
+        # Always remembered: /map is latched, so this message is the only notice of a replacement. One that lands between
+        # map_server's answer to our load and the tick that reads that answer is judged in _done.
+        self.last_seen = (geom, int(np.count_nonzero(np.array(m.data, np.int8) == -1)))
+        if hasattr(self, "unknown_n"):               # else the timer handles the first load
+            self._judge()
 
-    # ---- flow ----
-    def on_map(self, m):
-        if not hasattr(self, "unknown_n"):
-            return                                   # nothing loaded by us yet; the timer handles the first load
-        if self._is_ours(m):
+    def _judge(self):
+        if self.last_seen is None:
+            return
+        if self._is_ours(self.last_seen):
+            if self.reload_due is not None:
+                self.get_logger().info("/map is %s again: reload cancelled" % os.path.basename(self.yml))
             self.reload_due = None
             return
         if self.reload_due is None:
-            # never drop the event: /map is latched, so this is the only notice we get. Reload once the cooldown
-            # since our last load has passed (the orchestrator's map.yaml load typically lands right after ours).
+            # the orchestrator's map.yaml load typically lands right after ours
             self.reload_due = max(time.time(), self.loaded_at + self.cooldown)
             self.get_logger().info("/map replaced (%dx%d, another map): reloading %s in %.1fs" % (
-                m.info.width, m.info.height, os.path.basename(self.yml), self.reload_due - time.time()))
+                self.last_seen[0][0], self.last_seen[0][1], os.path.basename(self.yml), self.reload_due - time.time()))
 
     def tick(self):
         if self.pending is not None:
@@ -109,7 +108,7 @@ class TerrainMapLoader(Node):
             return
         if self.loaded_at > 0.0:
             if self.reload_due is None or time.time() < self.reload_due:
-                return                               # loaded and nothing (yet) to redo
+                return
             self.reload_due = None
         if time.time() - self.last_try < self.retry:
             return
@@ -131,6 +130,7 @@ class TerrainMapLoader(Node):
         self.unknown_n = int(np.count_nonzero(np.array(res.map.data, np.int8) == -1))
         self.get_logger().info("Nav2 /map <- %s (%dx%d @ %.3f m, unknown %d; load #%d)" % (
             self.yml, res.map.info.width, res.map.info.height, res.map.info.resolution, self.unknown_n, self.loads))
+        self._judge()                                # a /map that arrived before this answer was read
 
 
 def main():
@@ -145,7 +145,7 @@ def main():
         pass
     try:
         n.destroy_node(); rclpy.shutdown()
-    except BaseException:                       # a second SIGINT from launch lands here; nothing left to do
+    except BaseException:                       # a second SIGINT from launch lands here
         pass
 
 
