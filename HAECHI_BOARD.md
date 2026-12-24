@@ -13,6 +13,8 @@ NAVI Nav2 로컬 코스트맵에 넣어 주행하기까지. 배경과 이력은 
 | 드라이버 | `~/dependencies/{ws_livox, ws_rslidar}` |
 | 환경변수 | `ROBOT_TYPE=haechi` (`~/.bashrc`) |
 
+> `chang_feature` 의 `[Unreleased]` 는 실제 로봇 사용 불가다(안전 검토 R1, `CHANGELOG.md` "주의"). 보드에 올리기 전에 확인한다.
+
 source 순서 (LIO가 livox 타입서포트를 링크하므로 순서를 지킨다):
 
 ```bash
@@ -68,9 +70,15 @@ cd ~/navi_ws/src && [ -d navi_nav2/.git ] || { mv navi_nav2 navi_nav2.stale; git
 sudo apt install ros-humble-grid-map*
 cd ~/navi_ws
 colcon build --packages-select elevation_map_msgs elevation_mapping_cupy navi_lidar nav2_bringup \
+  nav2_mppi_controller nav2_level_route_planner \
   --cmake-args -DCMAKE_BUILD_TYPE=Release
 source ~/navi_ws/install/setup.bash
 ```
+
+`nav2_params_elevation.yaml` 은 2026-12-24 부터 계단 계획기(`nav2_level_route_planner`)와 `LaneAlignCritic` · footprint
+게이트(`nav2_mppi_controller`)를 기본으로 부른다. 둘이 이 버전으로 빌드되어 있지 않으면 planner_server ·
+controller_server 가 플러그인을 찾지 못해 Nav2 가 올라오지 않는다. navi_nav2 의 나머지 패키지가 보드에 빌드되어 있지
+않으면 `--packages-up-to nav2_bringup` 으로 한 번 전부 빌드한다.
 
 ## 4. 실행
 
@@ -83,8 +91,13 @@ source ~/navi_ws/install/setup.bash
 - `nav2.launch.py robot:=haechi` 는 같은 프로파일을 보고 `nav2_params_elevation.yaml` 을 고른다.
 - 계단 주행(`stairs: true`): localization 은 `stairs:=true stairs_map:={map_dir}/map_stairs.yaml terrain_speckle_min:=4`,
   mapping 도 `stairs:=true`(Nav2 가 늘 `/scan_nav` 를 읽으므로). nav2.launch.py 가 params 의 계단 변형(전역 장애물
-  층·collision_monitor `/scan_nav`, BackUp 없는 BT, 도착 heading 자유)을 파생한다. 계단은 매핑 때 걸어서 등록된
-  것만 오른다(`map_stairs.yaml`, `map_stairs.png` 로 확인).
+  층·collision_monitor `/scan_nav`, BackUp 없는 BT, 도착 방향은 프로파일 `goal_yaw_tolerance_rad` = 0.25 rad)을 파생한다.
+  계단은 매핑 때 걸어서 등록된 것만 오른다(`map_stairs.yaml`, `map_stairs.png` 로 확인).
+- 지형 규칙과 값(2026-12-24 부터 기본 켬, 소유자 결정): 프로파일 `elevation.localization_params` 의 줄이 localization 인자에
+  `이름:=값` 으로 더 붙고(낙차 · 계단 위 물체 · 속도 제한 · 몸 둘레 벽 켬, `flight_skirt` 0.6, `ceiling_clear` 1.5,
+  `terrain_forget_s` 30, `body_margin_grid` 0.30 등 17개), `elevation.nav2` 가 Nav2 의 팽창과 스위치(계단 계획기 ·
+  `LaneAlignCritic` · 탈출)를 덮는다. 끄거나 바꾸는 곳은 프로파일 한 곳이다: 값의 뜻, 조정법, 되돌리기는 NAVI
+  `navi_lidar/docs/haechi_terrain_tuning.md`. 실기 확인 전이고 안전 검토 판정은 `배포 불가` 다(`CHANGELOG.md` 주의).
 - `/terrain/local_grid` 가 끊기거나(`heartbeat_timeout_sec`) 런치가 죽으면 orchestrator 가 `/navi/event` 로
   `elevation`(error, state=down) 을 내고 진행 중인 Nav2 goal 을 취소한다(`nav_canceled`). 자동 재시작은 없다 — 같은
   모드·지도로 `/navi/select_mode` 를 다시 부르면 elevation 만 다시 띄운다.
@@ -101,14 +114,16 @@ source ~/navi_ws/install/setup.bash
 ros2 launch navi_lidar lidar.launch.py robot:=haechi
 # 2 위치추정 (그 뒤 RViz에서 /initialpose)
 ros2 launch navi_indoor nx_indoor_localization.launch.py robot:=haechi map_name:=test submap_name:=sub_map use_rviz:=false
-# 3 elevation + SAM-TP + 지형 격자
+# 3 elevation + SAM-TP + 지형 격자. 인자 없이 띄우면 지형 규칙이 런치 기본(log · 끔)이다: orchestrator 와 같게 하려면
+#   프로파일 haechi.yaml 의 elevation.localization_args 글에 localization_params 의 줄을 이름:=값 으로 붙인다
+#   ({map_dir} 은 지도 폴더).
 nice -n 10 ros2 launch elevation_mapping_cupy haechi_nav.launch.py          # 버거우면 lite:=true
-# 4 Nav2 (elevation 변형 파라미터)
-ros2 launch navi_lidar nav2.launch.py robot:=haechi map:=$HOME/map_folder/test/sub_map/map.yaml \
-  params_file:=$HOME/navi_ws/install/nav2_bringup/share/nav2_bringup/params/nav2_params_elevation.yaml
+# 4 Nav2. 프로파일이 nav2_params_elevation.yaml 을 고르고 계단 변형 · 명령 하한 · elevation.nav2 를 넣는다.
+#   params_file:= 로 그 파일을 직접 주면 그 셋이 빠진 채로 뜬다.
+ros2 launch navi_lidar nav2.launch.py robot:=haechi map:=$HOME/map_folder/test/sub_map/map.yaml
 ```
 
-되돌리기: 4번 터미널을 `params_file:=` 없이 다시 띄운다.
+되돌리기: 4번 터미널을 `elevation:=false` 로 다시 띄운다(`nav2_params.yaml`, 로컬 costmap 이 `/scan` 을 읽는다).
 
 ### 4.1 매핑 때 지형 prior 와 2D 맵 (선택)
 
@@ -146,7 +161,7 @@ orchestrator 는 SLAM 을 먼저 내려 map.yaml 이 생긴 뒤 elevation 을 �
 ros2 topic hz /points/merged_deskewed /scan /odom_2d                 # 10 Hz
 ros2 topic hz /front_cam/samtp_score /terrain/local_grid            # ~4 / 10 Hz
 ros2 topic echo --once /terrain/local_grid --field header.frame_id  # map
-ros2 param get /local_costmap/local_costmap plugins                 # [terrain_layer, inflation_layer]  (/scan 은 전역·collision_monitor 만)
+ros2 param get /local_costmap/local_costmap plugins                 # [terrain_layer, zone_layer, inflation_layer]  (/scan 은 전역·collision_monitor 만)
 ros2 param get /local_costmap/local_costmap trinary_costmap         # False
 python3 ~/local_costmap_probe.py 60                                 # verdict OK
 tegrastats --interval 1000                                          # GR3D 평균 < 92 %
@@ -159,7 +174,8 @@ tegrastats --interval 1000                                          # GR3D 평�
 | 실기 런치 | `launch/haechi_nav.launch.py` (→ `haechi.launch.py`) |
 | 설정 | `config/setups/haechi/{haechi, plugin_config, stairs}.yaml`, 공통 `config/core/core_param.yaml` |
 | 격자 노드 | `src/terrain_grid_node.cpp` → `/terrain/local_grid` (0 free · 70 카메라 비용 · 100 lethal · −1 unknown) |
-| Nav2 변형 | navi_nav2 `nav2_bringup/params/nav2_params_elevation.yaml` (로컬: terrain + inflation, /scan 제외) |
+| Nav2 변형 | navi_nav2 `nav2_bringup/params/nav2_params_elevation.yaml` (로컬: terrain + zone + inflation, /scan 제외) |
+| 지형 주행 값 · 스위치 | NAVI `navi_lidar/config/profile/haechi.yaml` `elevation.localization_params` · `elevation.nav2`, 설명은 `navi_lidar/docs/haechi_terrain_tuning.md` |
 | 모델 자산 | `samtp/` (fetch·체크섬·엔진 빌드), Release `samtp-assets-v1` |
 | 자동 기동 | NAVI `navi_lidar/config/profile/haechi.yaml` `elevation:` → navi_interface `mode_orchestrator` |
 | bag 재생 도구 | 보드 `~/run_samtp.sh`, `~/show_run.sh`, `~/band.py`, `~/kill_runs.sh` |

@@ -620,6 +620,16 @@ GT TF 하네스에서도 난다). 그 광선이 visibility cleanup으로 지나�
   층 경로로 바뀐다. 소유자는 이 한계(층이 다른 목표에서 통과 기준을 못 맞출 수 있음)를 알고 골랐다.
 - 하니스 생성기는 stairs.json에 level_map을 쓰지 않는다. 17.13의 T2(파일 level_map 없음)는 뺀다.
 
+### 17.0b 층 판단 삭제 반영 (2026-12-23, 이 항목이 17절의 해당 내용보다 우선한다)
+- 계획기의 **층 판단**과 **live 층 지도**(`/terrain/level_map`, `haechi_terrain/levels.py`)를 지웠다. 이유 · 범위 · 확인은 18.22 다. 17절의 본문은 설계와 시험의 기록으로 그대로 둔다.
+- 지금 코드에 없는 것:
+  - 17.0a 의 층 지도 발행과 17.6.1 전체.
+  - 17.6.3 의 층 묶기, 층 사이 경로 탐색, 이력(hysteresis), `same_level` · `route` · `on_flight` 판정, flight 위에서 보는 방향으로 나가는 규칙.
+  - 17.6.6 의 층 정보 사유(`no_level_map`, `start_level_unknown`, `goal_level_unknown`, `goal_on_flight`, `no_route`, `live_z_mismatch`).
+  - 17.10 의 계획기 파라미터 `level_topic` · `level_tol` · `max_hops` · `query_radius` · `live_z_tol` · `hysteresis` · `level_timeout`, `terrain_global_node` 의 `level_topic` · `level_source_topic` · `level_max_cells`.
+  - 17.12 의 `tests/test_levels.py` 와 `test_route_logic` 의 층 판단 시험.
+- 그대로 있는 것: 17.6.2 게이트, flight 옆면 벽, flight 를 지나는 NavFn 계획을 대기점과 직선으로 다시 짜기(`fallback_gated`)와 그 기억(`sticky`), `blocked_flight`(17.29), `wall_cross`(17.31), `start_relax_radius`, 17.6.4 `LaneAlignCritic`, 17.5 속도 제한.
+
 ### 17.0 결론
 1. **M1 MPPI footprint 게이트 (P1, P5).** 코드 읽기로 찾은 결함이며 아직 검증하지 않았다.
    - `ObstaclesCritic::costAtPose`는 중심 셀 비용이 `possibly_inscribed_cost_` 이상일 때만 footprint 전체를 검사한다. 이 값은 inflation 공식으로 외접 반경 0.877 m에서 계산한 46이다.
@@ -2766,7 +2776,7 @@ det   = over & (near | held | (now − t_over >= onset_far_s))
 |---|---|---|
 | `/home/chang/data/board_rt_1222/tools/run_rt.sh` | 47 `plain_planner: navfn` | 선언되지 않은 파라미터라 무시된다. 동작은 같다 |
 | 같은 파일 | 48 `timing_log`, 102 `wc -l planner_timing.csv` | CSV가 생기지 않는다. 102행은 "파일 없음"만 찍는다. 이 도구는 보드의 `~/navi_ws_1217`을 쓰므로(10행) 보드 작업공간을 새 커밋으로 맞출 때부터 해당된다 |
-| `~/data/haechi_sim/scripts/nav_live.sh` | 138–145 `NAV_LIVE_PLANNER=hybrid`, `NAV_LIVE_TIMING=1` | hybrid를 줘도 경고 없이 NavFn으로 돈다. CSV는 없다. 기본값(navfn, 0)에는 영향이 없다 |
+| `~/data/haechi_sim/scripts/nav_live.sh` | 138–145 `NAV_LIVE_PLANNER=hybrid`, `NAV_LIVE_TIMING=1` | hybrid를 줘도 경고 없이 NavFn으로 돈다. CSV는 없다. 기본값(navfn, 0)에는 영향이 없다. 2026-12-24 에 하니스에서 이 두 옵션을 지웠다(18.22 하니스 정리) |
 | `audit` | — | 지우지 않는다. 커밋된 인자이고 `nav_bag.sh` 109행이 쓴다 |
 | 시간 기록 대체 | — | `/level_route/status`의 `ms=`는 결정이 바뀔 때만 나온다(level_route_planner.cpp:1572–1604). 매 계획의 기록은 없어진다 |
 
@@ -3214,3 +3224,1451 @@ elevation (기존 형식 `영역: 한국어`):
 - 하지 않은 것: 보드·실제 로봇 반영, elevation 끔 분기에 하한 적용(범위 밖), 안전 검토자 재검토(동작이 같아 요청하지 않음).
 - 자료: 주행 기록 `~/data/council_1222_backup/drive/c4_profile_top*`. 위 비교·검사에 쓴 일회용 스크립트와 출력은 확인 뒤 지웠다(사용자 지시). 주석은 코드로 알 수 없는 것만 남겼다(단위, 값의 이유, −0.3을 쓰지 않는 이유).
 
+
+### 18.12 코드 리뷰 (2026-12-22 저녁)
+
+**범위**: 세 저장소 `chang_feature` 의 origin/dev 대비 변경. 리뷰어 7(안전 1, 영역별 6)의 지적을 코드에서 다시 확인한 뒤 판정했다. navi_nav2 와 이 저장소의 코드는 바꾸지 않았다(오늘 시뮬레이터로 확인한 바이너리 그대로). README · CHANGELOG 는 코드에 맞게 고쳤다.
+
+**문서**: 세 저장소의 README 와 CHANGELOG `[Unreleased]` 를 다시 짜고 아래 지적에 맞게 고쳤다. NAVI 루트 `CHANGELOG.md` 의 `[Unreleased]` 에도 명령 하한 항목을 적었다(18.11 에서는 릴리스 때로 미뤘던 것). navi_nav2 CHANGELOG 의 "Removed (커밋 전에 지움)" 항목은 뺐다(Hybrid-A* · `timing_log` 는 커밋된 적이 없다. 기록은 17.37 · 17.39).
+
+**실행한 확인**
+
+| 확인 | 결과 |
+|---|---|
+| 이 저장소 단위 시험 (`python3 -m unittest discover -s tests`, PC, GPU) | 271건 통과, 1건 건너뜀 |
+| navi_nav2 gtest 8개 (오늘 빌드, `ROS_DOMAIN_ID` 분리) | 144건 통과: `command_floor_tests` 10, `slowdown_floor_test` 9, `escape_test` 22, `lane_align_test` 12, `footprint_guard_test` 6, `optimizer_unit_tests` 15, `critics_tests` 29, `test_route_logic` 41 |
+| `velocity_smoother_tests` | 돌리지 않음(업스트림 시험이 `cmd_vel` 을 발행한다) |
+
+**고친 것 (NAVI, 미커밋)**
+
+| 위치 | 내용 | 확인 |
+|---|---|---|
+| `navi_interface/scripts/mode_orchestrator.py` `_MAP_ARTIFACTS` | mapping discard 가 `terrain_height.npz` 를 남겼다(폐기 목록에 없음). 목록에 넣었다. 정상 저장에서는 지우지 않는다 | 코드 대조 |
+| `navi_lidar/launch/elevation_profile.py` `apply_command_floor` | `reverse_limit` 을 안 준 프로파일은 params 의 후진 한도(-0.1)가 하한보다 작게 남는데 기동 에러가 없었다. 주입 뒤 최종값으로 검사한다 | 9가지 입력: haechi 프로파일 · 실제 yaml 결과 동일, 위 조합만 에러 |
+
+**NAVI dev 백머지 (같은 날, 리뷰 뒤)**
+
+리뷰 때 NAVI `chang_feature` 는 dev v2.3.0(금지구역 노드)보다 19커밋 뒤였다. navi_nav2 `chang_feature` params 의 `zone_layer` 가 격자를 받지 못해 planner 가 costmap 을 기다리는 짝 문제가 있어, origin/dev(`23ad943`)를 병합했다(`8f24c83`, 푸시하지 않음).
+
+| 확인 | 결과 |
+|---|---|
+| 충돌 | `navi_lidar/CHANGELOG.md` 한 곳. `[Unreleased]` 의 `command_floor` 항목을 남기고 그 아래에 dev 의 v0.9.0 · v0.8.2 를 뒀다 |
+| dev 대비 남는 차이 | `navi_lidar` 6파일(프로파일 `command_floor`, `elevation_profile.py`, `nav2.launch.py`, 문서) |
+| 병합된 `navi_lidar` · `navi_interface` 빌드(임시 설치 경로) | 성공 |
+| `nav2.launch.py robot:=haechi` 기동(PC, 분리한 `ROS_DOMAIN_ID`) | `floor_velocity [0.2, 0.4]`, `floor_start_ratio 0.25`, `min_velocity [-0.2, -0.7, -0.8]`, `slowdown_floor_velocity [0.2, 0.4]`. `/navi/zone_mask` 발행 1 · 구독 2 |
+| `elevation:=false` 로 기동해 `ComputePathToPose` 요청 | 경로 반환(SUCCEEDED) |
+| 같은 params 를 `nav2_bringup` 만으로 기동(금지구역 노드 없음 = 병합 전) | 목표는 받고 25 s 동안 답이 없다 |
+| 로봇 프로파일 7개의 `elevation` 해석 | haechi 만 켜짐, 주입값 병합 전과 같음 |
+| PC 작업 공간 설치본 재빌드(`colcon build --symlink-install --packages-select navi_interface navi_lidar`) 뒤 haechi 기동 · 경로 요청 | 임시 설치 경로 때와 같은 값, 경로 반환(SUCCEEDED). 설치본에는 미커밋 수정 2건도 들어 있다 |
+
+하지 않은 것: `zones.json` 이 있는 지도. 작업 공간의 `navi_indoor` · `navi_hybrid` 재빌드는 그 뒤에 했다(18.13). elevation · localization 을 같이 띄운 주행(금지구역 격자와 `/terrain/global_grid` 를 함께 쓰는 전역 costmap)은 그 뒤 1회 했다(18.13). 시뮬 하니스(`navi_services.launch.py`)는 설치된 `nav2.launch.py` 를 띄우므로 이제 금지구역 노드가 같이 뜬다. 18.9 처럼 사본을 옆에 띄우면 발행자가 둘이 된다.
+
+**고치지 않은 것: 중요 (사용자 결정)**
+
+| # | 위치 | 내용 | 해당 조건 | 확인 |
+|---|---|---|---|---|
+| 1 | navi_nav2 `command_floor.hpp:105-117` | 방향을 바꾸는 동안 줄어드는 쪽 명령을 하한으로 올린다. -0.2 후진 중 +0.6 요청: 발행 -0.2, -0.2, +0.2 (smoother 값 -0.125, -0.05, +0.025) | 명령 하한 켬(haechi) | 헤더 단독 컴파일로 재현 |
+| 2 | `terrain_grid_node.cpp:877` (`:396`, `:597`) | 낙차 검출이 멈췄을 때(blind) 미지 칸을 lethal 로 만드는 fail-safe 가, `clearBody` 가 몸 둘레 여유 · 꼬리(뒤 약 0.45 m)를 이미 1.0 으로 덮은 뒤에 미지를 검사한다. 그 띠는 로봇과 같이 움직여 후진 · 옆걸음에서 lethal 을 만나지 않는다 | `drop_guard:=true` + `drop` 레이어 1 s 이상 없음 | 코드 추적(노드 미실행) |
+| 3 | `elevation_mapping_node.py:596-603`, `:849` | TF 가 오다가 끊기면 마지막 변환으로 계속 융합해 GridMap stamp 가 나아간다. 입력 정체 fail-safe(`drop_input_timeout`)가 걸리지 않는다 | TF 끊김 + 라이다 계속 | 리뷰어 2명이 tf2 로 재현, 코드 확인 |
+| 4 | navi_nav2 `lane_gates.hpp:271`, `footprint_guard.hpp:345` | 경로가 flight 끝 바로 뒤에서 꺾이면(안쪽 계단참 대기 거리 0.10 m) 끝 약 0.3 m 앞에서 critic 이 풀려, flight 위 제자리 회전(45°)의 비용이 0 이 된다(곧은 경로면 406) | `LaneAlignCritic` 켬 | 리뷰어 하니스 재실행 |
+| 5 | navi_nav2 `level_route_planner.cpp:1309`, `route_logic.cpp:810` | 층 지도의 경계 상자가 줄면 다른 지도로 보고 경로 기억을 버린다. `levels._crop` 은 아는 칸의 경계 상자로 잘라 보낸다 | `level_route.enabled` | 코드 확인, 양쪽 단독 재현(리뷰어) |
+
+**사용자 판단 (2026-12-22, 위 표에 대해)**
+
+| # | 판단 | 확인한 것 · 남는 조건 |
+|---|---|---|
+| 1 | 무시한다(고치지 않음) | 원인: `command_floor::apply` 가 "움직이는 중"을 요청 명령의 크기로만 판정하고, 작은 명령을 자기 방향 그대로 하한까지 키운다. 요청과 반대 방향(감속 중)인지는 보지 않는다. 20 Hz · 1.5 m/s² 에서 방향 전환마다 2틱(0.1 s), 옛 방향으로 약 1 cm 더 간다 |
+| 2 | 그대로 둔다 | 뒤쪽은 elevation local costmap 에 이미 있는 곳이므로 그 지도를 믿고 후진한다. 남는 조건: blind 이면서 몸 뒤 띠(여유 0.10 + 꼬리 0.40 m)에 한 번도 측정되지 않은 칸이 있을 때 |
+| 3 | 해당 조건이 생기지 않는다고 본다 | TF 는 SLAM 이 계속 낸다. `laserMapping` 이 끝나면 런치가 내려가고(`on_exit=Shutdown()`, indoor · hybrid 의 매핑 · localization 런치 넷 다) orchestrator 의 1 Hz 감시(`_watch_crash`)가 elevation 을 멈춘다. 남는 조건: SLAM 프로세스가 살아 있는 채 TF 만 멈출 때 |
+| 4 | 의도한 동작으로 본다 | 계단 끝에서는 필요하면 회전한다. 풀리는 시점(90° 꺾임이 끝에서 0.10 m 뒤, `lookahead` 0.6 m, `path_tangent_max` 0.44 rad): 몸 중심이 끝 0.31 m 전, 몸 뒤끝은 flight 안쪽 1.07 m. 올라갈 때 꼭대기에서도 같다 |
+| 5 | 예시 설명 뒤 결정 | 경계 상자가 주는 경우: 가장자리 줄의 유일한 아는 칸(0.20 m)이 측정이 늘면서 미지로 바뀔 때(칸 안 높이 차 > `SPREAD` 0.10 m). 버리는 것은 같은 목표에 대해 고른 flight 순서(`RouteMemory`)이고, 다음 재계획이 처음부터 고른다. 평소에는 이전 경로가 가장 짧은 경로의 `hysteresis` 1.2배 안이면 유지하므로, 달라지는 것은 다른 경로가 그 사이에 더 짧아져 있을 때뿐이다. 길이는 벽 · 장애물을 보지 않는 직선 거리(`routeLength`)라서, 벽을 돌아가는 실제 길이 다른 flight 입구 앞을 지날 때 그렇게 된다. 기본 params(`nav2_params_elevation.yaml`)의 planner 는 `NavfnPlanner` 라 이 지적은 생기지 않는다(메모 자체가 없다). 켜는 곳은 시뮬 하니스 `nav2_params_stairs.py` 뿐이다. 켰을 때도 시작과 목표가 같은 층이면 flight 를 쓰지 않고(`same_level`), 다른 층일 때 flight 를 고르는 기준은 costmap 비용(계단 칸 8)이 아니라 위 직선 길이다 |
+
+**고치지 않은 것: 경미**
+
+| 위치 | 내용 |
+|---|---|
+| navi_nav2 `velocity_smoother.cpp:373-385` | deadband 가 하한보다 먼저다: 요청 (0.06, 0.059, 0) → (0.2, 0, 0). 재현 |
+| navi_nav2 `optimizer.cpp:478-507` | `/speed_limit` 0.25 m/s 에서 `wz` 상한 0.33 < 회전 하한 0.4 (`speed_limit:=true` 일 때) |
+| navi_nav2 `obstacles_critic.cpp:374-382`, `:256` | `escape_enabled_` 멤버를 덮어써 반경을 나중에 올려도 탈출이 돌아오지 않는다. 진단 WARN 에 간격 제한이 없다 |
+| navi_nav2 `lane_gates.hpp:264-278`, `:429`, `lane_align_critic.cpp:63` | 나란한 두 flight 에서 index 가 낮은 게이트를 고른다(하니스 3.9 대 403.9). 채점 1.8–2.9 ms(호스트 합성 궤적, 리뷰어 측정; 17.10.6 예산 0.5 ms). 꺼진 채 기동하면 구독이 없고, 게이트가 한 번도 안 와도 로그가 없다 |
+| navi_nav2 `level_route_planner.cpp:101`, `:330`, `:586`, `:935`, `:1221`, `route_logic.cpp:747` | 목표 방향 누락, 칸 찾기 내림, 게이트 없으면 `wall_cross` 무동작, 가상 경로의 WARN, 시작점 반올림, 격자 밖 층 읽기. `nav2_level_route_planner/README.md` 에 적었다 |
+| `terrain_global_node.py:389`, `:417` | 먼 낙차(89)에 잊기 시계가 없어 남는다(`drop_guard:=true`). 리뷰어 재현 |
+| `haechi.launch.py:113`, `:121`, `:152` | 층 지도가 `map_stairs.yaml` 파일 없이도 돈다. `stairs_obstacle` 의 모르는 값은 경고 없이 `true` |
+| `drop_filter.py:640` | `drivability` 를 `input_layer_names` 에 선언하지 않았다(지금 플러그인 순서에서는 무해) |
+| `terrain_map_loader.py:121` | 재로드 시점에 서비스가 준비되지 않았거나 호출이 실패하면 재시도가 사라진다(v0.3.2 에도 있던 것). 리뷰어 재현 |
+| `stairs_raster.py:171` 대 `gates.py:103` | 궤적 flight 의 낙차 차선(±0.36)과 게이트 차선(±0.41)이 다르다. 리뷰어 재현 |
+| `stairs_prior_recorder.py:204`, `:221` | 완만 경사 후보가 가지치기 범위를 넓히고 try 밖에서 불린다(추적만) |
+| `terrain_speed_limit.py:187` | 끝날 때 제한을 풀지 않는다 |
+| navi_nav2 `velocity_smoother.cpp:423-447` | atomic 다중 설정이 거부돼도 앞의 값은 적용된다(업스트림 콜백 전체가 같은 방식) |
+
+**받아들이지 않은 것**
+
+| 지적 | 이유 |
+|---|---|
+| `parseGate` 의 `length < 0.2` 에 허용오차가 없다 (`lane_gates.hpp:154`, `route_logic.cpp:649`) | `stairs_fit` 이 0.20 m flight 를 쓰지 않는다: 계단 n ≥ 2 · tread ≥ 0.22, 경사로 run ≥ 0.25, 궤적 `min_run` 0.6. 손으로 고친 `map_stairs.yaml` 에서만 해당 |
+| 명령이 이미 하한이면 SLOWDOWN 이 보고되지 않는다 | CHANGELOG 에 적힌 동작 |
+| `slowdown_floor_velocity` 의 실행 중 변경이 무시된다 | `collision_monitor` 의 다른 노드 파라미터와 같다. README 에 적었다 |
+
+### 18.13 `stairs_obstacle` 만 켠 계단 주행 1회 (2026-12-22 저녁)
+
+사용자 요청: 층 경로 계획기(`LevelRoutePlanner`)는 끄고 `stairs_obstacle` 만 켜서 1회.
+
+**조건**
+
+- Isaac Sim `ds1027_1f`, 지도 `cur1217d`, 시작 0번(1층), 목표 (2.70, 22.40)(왼쪽 계단 너머 2층). 18.9 (나)의 실패 주행(12:41)과 같은 출발 · 목표다.
+- `nav_live.sh start ds1027_1f cur1217d --no-rviz --robot-defaults` 에 `EXTRA_ELEV_ARGS="stairs_obstacle:=true"`. 나머지는 기본값이다: NavFn, `LaneAlignCritic` 없음, `drop_guard` · `speed_limit` log, `body_wall` false, `ceiling_clear` 0, `flight_skirt` 0.
+- NAVI 는 병합본(`8f24c83`)이다. PC 설치본의 `navi_indoor` 는 11-27 빌드인데 launch · config 는 symlink 로 소스를 따라가서, 병합된 localization launch 가 띄우는 `mapupd_session_node.py` 가 설치본에 없다. launch 가 실행 파일을 찾는 조회(`ExecutableInPackage`)가 indoor · hybrid localization launch 둘 다에서 실패한다(launch 자체를 띄워 보지는 않았다. mapping launch 의 실행 파일은 모두 찾는다). `navi_hybrid` 빌드도 11-27 이다. 작업 공간은 건드리지 않고 HEAD 의 `navi_indoor` 를 임시 폴더에 빌드해(`git archive`, 35 s) `NAVI_WS` 로 얹었다. 금지구역 노드는 설치된 `nav2.launch.py` 가 띄웠다(`/navi/zone_mask` 발행 1).
+
+**결과** (기록 `~/data/ds1027_1f_isaac/out/nav_live_20261222_173925/`, `rec.pkl`)
+
+| 항목 | 값 |
+|---|---|
+| 도착 | SUCCEEDED. 47.7 s(시뮬 시간), 25.1 m, 평균 0.53 m/s |
+| 복구 동작 · "Failed to make progress" | 0 · 0 |
+| collision monitor 정지(PolygonStop) | 6회, 각 0.2 s 이하 |
+| 장애물 표시 | 9.9 s 에 첫 구간 가장자리(x 3.08~3.28), 12.3 s 에 난간(x 1.98 부터, y 9.08~9.58). 그때 로봇은 난간 4.4 m 앞 |
+| 경로 | 13.2 s 부터 난간 반대쪽으로 옮겨짐. y = 9.5 에서 x 1.75 → 1.00(0.75 m) |
+| 몸과 표시 사이 최소 거리 | 0.47 m(19.5 s) |
+| flight 축과의 어긋남(`lidar_frame` 원점이 flight 위일 때) | 첫 구간 13~30°(평균 25°), 둘째 최대 12°(평균 5°), 셋째 최대 11°(평균 5°) |
+| 몸 옆 기울기(roll, 시뮬 참값) | 최대 2.8° |
+
+기본 구성(18.9 (나))은 같은 목표에서 첫 구간 꼭대기 (1.85, 10.11)에 151 s 서 있었다. 이번 주행의 첫 계획(y 10.1 에서 x 1.74)에서 0.11 m 떨어진 자리다.
+
+**같이 본 것**
+
+- 올라가는 동안 표시가 계단 전체로 늘었다: 21.9 s 760칸 → 40.7 s 3,866칸(0.05 m 칸, 9.7 m²). 몸이 24.7~26.7 s 에 덮고 지나간 자리(x 0.78~1.18, y 11.88~13.43, 149칸)에도 31.5~33.9 s 에 표시가 생겼다. 계단을 가로지르는 빈 폭(x −0.6~3.9 에서 줄마다 가장 긴 빈 구간, 그 최솟값)은 전역 격자에서 3.00 m → 33~63 s 에 0.55 m(y 11.95), 전역 costmap(inscribed 이상을 막힘으로 셈)에서 34.8~62.2 s 에 0 m 였다(기록 간격 2.9 s. 32.0 s 0.45 m, 65.2 s 1.20 m). 로봇은 32.1 s 에 계단을 벗어나 있었다. 그 사이에 되돌아 내려가는 목표는 주지 않았다.
+- 표시는 로봇이 떠난 뒤 `obstacle_hold_s` 30 s 를 지나 59.7~69.7 s 에 모두 지워졌다.
+- 이 주행은 `ceiling_clear` 가 0 이다. 17.36 에 위층에서 내려다볼 때 계단에 표시가 생겨 내려가는 목표가 실패한 기록이 있다. 같은 원인인지는 이번에 확인하지 않았다.
+
+**하지 않은 것**: 내려가기, 오른쪽 계단, 반복(1회뿐), `body_wall` · `ceiling_clear` 를 더한 조합, 층 경로를 켠 같은 출발 · 목표 주행, 실제 로봇.
+
+**작업 공간 재빌드 (같은 날, 사용자 지시)**
+
+다른 세션의 Patchwork++ 변경이 되돌려지고 멈춘 것을 확인한 뒤(`git status` 에 두 패키지 변경 0, 빌드 프로세스 0) `navi_indoor` · `navi_hybrid` 를 HEAD(`8f24c83`)로 다시 빌드했다.
+
+| 단계 | 결과 |
+|---|---|
+| `navi_hybrid` 를 임시 폴더에서 먼저 빌드 | 성공(1분 10초) |
+| 작업 공간, `colcon build --symlink-install --packages-select navi_indoor navi_hybrid --cmake-args -DCMAKE_BUILD_TYPE=Release` | **실패.** `failed to create symbolic link '.../build/navi_indoor/ament_cmake_python/navi_indoor/navi_indoor' because existing path cannot be removed: Is a directory`. `navi_hybrid` 는 같이 중단됐다 |
+| 원인 | 두 패키지의 직전 빌드(11-27 11:09, colcon 로그)는 `--symlink-install` 없이 했다. 그때 복사로 생긴 폴더 자리에 링크를 만들지 못한다. colcon 은 `--symlink-install` 일 때만 `-DAMENT_CMAKE_SYMLINK_INSTALL=1` 을 넘기고, 끌 때는 아무것도 넘기지 않아 캐시 값이 남는다 |
+| 같은 명령에서 `--symlink-install` 을 빼고 `-DAMENT_CMAKE_SYMLINK_INSTALL=0` 을 더해 다시 빌드 | 성공(`navi_indoor` 40.8 s, `navi_hybrid` 1분 8초) |
+| 확인 | 두 패키지의 실행 파일 · `.so` 가 모두 오늘 날짜. 임시 폴더 설치본에 있는 파일이 작업 공간 설치본에 모두 있다. launch 의 실행 파일 조회 12건 모두 성공. `install/setup.bash` 의 underlay 순서는 그대로 |
+| 하니스 기동(`nav_live.sh start ds1027_1f cur1217d --no-rviz --robot-defaults`, `NAVI_WS` 없이, 주행 없음) | 30 s 에 READY, 초기 위치 3/3 수락(d = 0.06 m). `navi_indoor_mapping` 은 작업 공간 설치본 경로에서 떴고 `mapupd_session_node.py` 는 "지도갱신 꺼짐"을 남기고 정상 종료 |
+
+남은 것: 이 두 패키지는 복사 방식 설치라 `--symlink-install` 로 빌드하면 같은 에러가 난다(다른 패키지는 링크 방식). `cmake_args.last` 에 `-DAMENT_CMAKE_SYMLINK_INSTALL=0` 이 남았다. 설치본의 `share/navi_indoor/rviz_cfg/drift_test.rviz` 는 소스에 없는 파일을 가리키는 링크다(이전부터 있던 것, 건드리지 않았다). `navi_hybrid` 는 빌드와 실행 파일 조회만 확인했고 띄워 보지 않았다.
+
+### 18.14 층 경로 제거 검토 (2026-12-22 저녁, 삭제하지 않음)
+
+사용자 요청: "층 경로 관련 내용 필요없다면 지우는 방법 검토". 코드 · 설정은 바꾸지 않았다.
+
+**필요 없는가**
+
+| 쪽 | 근거 | 조건 |
+|---|---|---|
+| 필요 없다 | 18.13: 층 경로 없이 1F 왼쪽 계단을 올라가 도착(1회) | 벽 · 난간으로 막힌 계단, 올라가기만 |
+| 필요하다 | 17.18-3: NavFn 만으로는 경사로 옆면을 넘는 계획이 37개 중 19개(띠 비용 89 · 폭 0.6 m), 34개 중 14개(98 · 1.15 m). 층 경로 계획기로는 175개 중 0, 20개 중 0 | 시뮬 무작위 지형. 경사로 옆이 열려 있고 2D 지도가 비어 있다(17.23) |
+
+- 가르는 것은 flight 옆이 지도에 벽으로 들어가 있는가다. 닫혀 있으면 평면 경로는 flight 를 지날 수밖에 없다(17.24).
+- 이 대화에서 앞서 "끈 것과 켠 것을 같은 과제로 비교한 기록은 없다"고 답한 것은 틀렸다. 17.18-3 이 `rand52` side 과제의 계획 수 비교다(놓쳤다). 회귀 과제 전체를 켜고 끈 비교는 없다.
+- 17.18-3 뒤에 들어온 규칙(`drop_guard`, `stairs_obstacle`, `flight_skirt_foot` 1.2)으로 같은 지형을 NavFn 만으로 다시 돌린 기록은 없다. 다른 지형(`fwr308`)으로는 이 검토 뒤에 1회 돌렸다(18.15).
+
+**걸려 있는 곳**
+
+| 곳 | 층 경로만 쓰는 것 | 같이 써서 남겨야 하는 것 |
+|---|---|---|
+| navi_nav2 | 패키지 `nav2_level_route_planner`(커밋 `e9ec00c` 의 8파일 4,994줄, 미커밋 README), `nav2_params_elevation.yaml` 502~521행 주석 블록, README · CHANGELOG 언급, `lane_gates.hpp:34` 주석 | `LaneAlignCritic`(게이트만 읽고 이 패키지를 쓰지 않는다. 단 층 경로 없이 켜면 옆이 열린 flight 에서 교착한다, 18.15) |
+| elevation_mapping_cupy | 층 지도: `haechi_terrain/levels.py` 의 `gridmap_layer` 를 뺀 나머지, `terrain_global_node.py` 의 층 지도 부분(함수 5개 78행 + 인자 · 설명 · 호출 19행), `haechi.launch.py` 147~153 · 440~442행, `stairs.yaml` 201~205행, `tests/test_levels.py` | `/terrain/flight_gates`(`gates.py`: `LaneAlignCritic` · `terrain_speed_limit` 도 읽는다), `levels.gridmap_layer`(`stairs_prior_publisher.py:155` 가 `stairs_obstacle` 에 쓴다) |
+| 하니스 `~/data/haechi_sim/scripts` | `nav2_params_stairs.py` 125~127 · 148~151행, `nav_live.sh` 146~150행. `GUARD_TERRAIN_NAV=1` 하나가 계획기 · `LaneAlignCritic` · footprint gate · 탈출을 같이 켠다 | `guard_recorder.py` · `guard_eval.py` · `guard_report.py` 의 `route` 칸(빈 값이 된다. 합격 판정은 이 값을 쓰지 않는다) |
+| PC 작업 공간 | `build/` · `install/` 의 `nav2_level_route_planner` | |
+| NAVI | 없음 | |
+| 로봇 보드 | `HAECHI_BOARD.md` 의 빌드 명령에 이 패키지가 없다(보드 자체는 확인하지 않았다) | |
+
+**지우면 같이 없어지는 것**
+
+- 층 경로: 다른 층 목표를 등록 flight 로 잇는 경로, flight 위 직선 통과, 계획용 사본에서 flight 옆을 벽으로 두는 것.
+- 같은 계획기에 든 `blocked_flight` · `wall_cross` · `/level_route/status`.
+- `start_relax_radius`(막힌 시작 칸에서 시작점 옮기기). 층 경로와 따로 도는 기능이고 탈출(17.7 M5)의 플래너 쪽 절반이다. footprint gate 와 탈출(기본 꺼짐, 17.2 "M1과 M5는 함께 켠다")을 켤 계획이 남아 있으면 이 부분은 다른 곳으로 옮겨야 한다. 시작 칸이 253 이상이면 NavFn 은 실패한다(17.7).
+- 하니스 기본 구성(12-16 회귀 구성)의 planner 가 달라져, 12-15 · 12-16 회귀 수치와 같은 조건으로 다시 돌릴 수 없다.
+- 리뷰 지적 5번(층 지도 범위가 줄면 경로 기억을 버린다, 18.12)은 대상이 없어진다.
+
+**남겨 둘 때 드는 비용**: 계단 지도가 있으면 `terrain_global_node` 가 읽는 쪽 없이 층 지도를 1 s 마다 만든다(18.13 주행 로그: "level map: 53x50 @ 0.20 m, 1473 known cells"). 계산은 이 PC(Core Ultra 9 285K)에서 주행 1 s 당 4.3 ms 였다(200×200 칸 창을 5회 넣고 1회 만들기, 0.1 m 씩 옮기며 300회. 메시지 풀기와 발행은 빼고 쟀다). Orin 에서는 재지 않았다. 코드를 남기고 이것만 끄려면 `stairs.yaml` 의 `level_topic` 을 `''` 로 둔다(노드는 두 토픽 중 하나가 비면 층 지도를 만들지 않는다. 코드로만 확인했고 띄워 보지 않았다).
+
+**순서 (지운다면)**
+
+1. 하니스: `nav2_params_stairs.py` 가 planner 를 바꾸지 않게 하고, `nav_live.sh` 의 `level_route:` 덧붙이기를 뺀다. 계획기 연결은 `nav2_params_stairs.py` 의 미커밋 수정과 git 이 추적하지 않는 `nav_live.sh` 에만 있어 git 으로 되돌릴 수 없다. 사본을 먼저 둔다.
+2. navi_nav2: `git revert e9ec00c`(충돌 없이 적용되는 것을 `--no-commit` 으로 확인하고 되돌렸다) + README 삭제 + yaml 주석 블록 · README · CHANGELOG · `lane_gates.hpp` 주석 정리. 빌드와 `colcon test`.
+3. elevation: `gridmap_layer` 와 그 시험(`test_levels.py:211`)을 다른 모듈로 먼저 옮긴다. 그대로 `levels.py` 를 지우면 `stairs_obstacle` 이 import 에서 죽는다. 그 뒤 층 지도 부분과 시험 · 문서를 지운다. 층 지도는 커밋 `51174be` 에 낙차 가드 · 속도 제한과 같이 들어와 revert 로는 못 뺀다.
+4. PC 작업 공간의 `build/` · `install/` 폴더 둘을 지운다(colcon 은 없어진 패키지의 설치본을 치우지 않아 플러그인이 남는다).
+5. 확인: 빌드, 단위 시험, 하니스 기본 구성 기동과 계단 주행.
+
+navi_nav2 · elevation 은 push 된 브랜치라 이력을 고치지 않고 새 커밋으로 한다. navi_nav2 · elevation 의 삭제는 그 커밋을 revert 하면 되살릴 수 있다. 두 저장소의 CHANGELOG 언급은 모두 `[Unreleased]` 안이다(릴리스된 항목 아님). 17절의 과거 기록은 지우지 않고 제거 기록만 더한다.
+
+**하지 않은 것**: 삭제, 옆이 열린 경사로에서 지금 규칙으로 NavFn 만 다시 돌리기, 내려가기, Orin 에서의 층 지도 계산 시간, 보드 확인.
+
+### 18.15 옆이 열린 경사로, 층 경로만 끈 주행 1회 (2026-12-22 밤)
+
+사용자 선택: 18.14 뒤 "지우기 전에 옆이 열린 경사로를 층 경로 없이 1회". 코드 · 설정 · 하니스 스크립트는 바꾸지 않았다.
+
+**조건**
+
+- 과제: `fwr308` 의 side 과제(12-16 회귀의 `g05`). 높은 단 위(`top`)에서 출발해 경사로 옆 바닥(`beside`)까지. 경사로는 길이 4.9 m · 높이 0.79 m · 9.2° · 옆벽 없음(`rand.json` `walls: false`).
+- 지도: 매핑한 지도 `mapped_hs`(빈 지도가 아니다). 이 지도에서 벽은 경사로 옆면 길이의 70 % · 61 % 에만 있다. 낮은 쪽 0 ~ 1.45 m(한쪽) · 0 ~ 1.8 m(반대쪽)는 열려 있다.
+- 12-16 회귀 구성에서 planner 한 줄만 `nav2_navfn_planner/NavfnPlanner` 로 바꿨다. elevation 은 `drop_guard` · `flight_skirt` 0.6 · `speed_limit` · `stairs_obstacle` · `body_wall` + `stairs_map`. Nav2 는 `GUARD_TERRAIN_NAV=1` 의 나머지(`LaneAlignCritic`, footprint gate, 탈출)를 **켠 채**다. 로봇 기본 구성(이 셋도 꺼짐)이 아니다.
+- 비교 기준은 같은 과제의 12-16 기록 `guard_g05_side_20261216_204128`(층 경로 켬)이고 오늘 다시 돌린 것이 아니다. 그 뒤 스택에서 달라진 것: 두 costmap 의 `zone_layer` + `use_maximum: true`(dev 병합. `zones.json` 이 없어 빈 마스크), collision monitor `slowdown_floor_velocity: [0.2, 0.4]`, 명령 하한 값의 출처(로봇 프로파일, 값은 같다).
+
+```bash
+cd ~/data/haechi_sim/scripts && SIM_DATA_ROOT=~/data/guard_envs GUARD_DOMAIN=142 GUARD_MAP=mapped_hs/map_terrain.yaml GUARD_TERRAIN_NAV=1 \
+  GUARD_NAV_SED='s|^( *)plugin: "nav2_level_route_planner/LevelRoutePlanner".*$|\1plugin: "nav2_navfn_planner/NavfnPlanner"|' \
+  ./guard_run.sh fwr308 nf1_side --start 1 --goals "beside" --timeout 150 \
+  --elev "drop_guard:=true flight_skirt:=0.6 speed_limit:=true stairs_obstacle:=true body_wall:=true stairs_map:=$HOME/data/guard_envs/fwr308_isaac/out/mapped_hs/map_stairs.yaml"
+```
+
+**결과** (시간은 시뮬 시간. 제한 150 s 는 실제 시간이고 시뮬 시간으로 196 s 였다)
+
+| | 층 경로 켬 (12-16 기록) | 층 경로 끔 (오늘, `guard_nf1_side_20261222_184424`) |
+|---|---|---|
+| 도착 | 도착, 56.6 s | **도착 못 함.** 196 s 에 취소, 목표까지 3.39 m |
+| 낙하 | 없음 | 없음 |
+| 멈춤 | 없음 | 35 s 부터 끝까지 약 160 s 를 0.45 × 0.32 m 안에서 보냈다 |
+| 경사로 옆면을 넘는 계획 | 73개 중 0 | **220개 중 220** (발치에서 0.75 ~ 1.32 m, 높이 0.12 ~ 0.21 m 지점) |
+| 몸이 옆면을 넘음 | 없음 | 없음 |
+| flight 위에서 축과 어긋남 | 최대 3.1° | 평균 73.8°, 최대 90° |
+| 판정 | PASS | FAIL [REACH, STALL] |
+
+**멈춘 자리의 기록**
+
+- 로봇은 명령을 따라 움직였다. 42 ~ 196 s 의 명령 합은 전진 6.2 m · 후진 9.1 m, 실제 이동은 전진 6.8 m · 후진 6.8 m 다. 전진 명령 48번과 후진 명령 49번이 번갈아 나왔고(한 번에 중앙값 0.7 s · 0.95 s) 그 사이 0 명령이 95번(최장 11.6 s)이다.
+- 지역 costmap 은 그 자리를 막지 않았다. 28 s 뒤 311장 중 몸 밑에 lethal 이 있는 것은 2장이다. 옆면을 곧게 넘는 자세의 테두리 비용은 발치에서 0.7 m 까지 최대 56, 0.9 ~ 1.1 m 에서 99, 1.3 m 부터 lethal(낙차 기억 띠의 끝)이다. 계획이 넘는 자리의 중앙값은 0.78 m 다.
+- `base_link` 는 등록 경사로의 옆 선(l = −1.00 m) 0.02 m 앞까지 갔고(−0.98 ~ −0.65 m) 한 번도 넘지 않았다.
+- collision monitor 의 정지 · 접근 로그는 없다. "all 2000 trajectories collide" 는 세 번 몰려 나왔다가 풀렸다(34줄, 합쳐 0.8 s: 출발 직후 단 위, 옆면 가장자리에 처음 닿은 약 37 s, 약 104 s. 뒤의 두 시각은 벽시계 간격을 시뮬 시간으로 바꾼 값이다). "Failed to make progress" 4번, `wait` 복구 1번.
+- 속도 제한 사유는 `drop_ahead`(0.25 m/s) 138 s, `side_back`(0.30 m/s) 61 s 다. 둘 다 상한이고 세우지 않는다.
+
+**원인** (코드의 규칙과 위치 기록이 맞는 설명이다. 평가 항목별 비용을 직접 재지는 않았다)
+
+1. NavFn 은 옆면의 벽 없는 구간을 넘는 지름길을 낸다. 그 구간은 낙차가 0.25 m 에 못 미쳐 낙차 기억도 막지 않고, skirt 비용(전역 격자 89)만 있다. 비용으로는 못 막는다(17.18-3 과 같다).
+2. `LaneAlignCritic` 의 발자국 가드(17.32, `footprint_guard.hpp` `poseViolatesGate`)는 축에서 θe(최대 8°) 넘게 틀어진 자세가 flight 구역(+0.10 m)에 발자국을 걸치면 위반으로 센다(`entry_penalty` 400 × 위반 비율). 로봇 중심이 구역 안에 있는 동안은 구역 안 자세가 위반이 아니다. 그래서 선 안쪽에 머무는 궤적은 벌점이 없고, 옆으로 나가는 궤적은 중심이 선을 넘은 뒤 몸이 약 0.9 m 를 더 가서 다 빠질 때까지 모든 자세가 위반이다.
+3. 경로는 옆을 넘으라 하고 정렬 규칙은 옆으로 걸쳐 나가는 것을 막아, 선 앞까지 갔다가 물러나기를 되풀이했다. 층 경로 계획기는 옆을 넘는 경로를 내지 않아(12-16: 0/73) 이 규칙과 부딪히지 않는다.
+
+이 주행을 분석하던 중 사용자에게 "낙차 표시에 몸이 걸려 못 넘는다"고 알린 것은 틀렸다(위 costmap 수치). 같은 턴에서 정정했다.
+
+**18.14 에 주는 뜻**
+
+- 층 경로를 끄면 옆이 열린 경사로에서 계획은 매번 옆면을 넘는다. 이것은 제어기 설정과 무관하다.
+- 층 경로만 지우고 `LaneAlignCritic` 을 켜 두면 그 자리에서 교착한다. 지운다면 `LaneAlignCritic` 을 끄거나(로봇 기본값은 꺼짐) 같이 지울지를 정해야 한다.
+- 로봇 기본 구성(NavFn, `LaneAlignCritic` · gate · 탈출 꺼짐)에서 어떻게 되는지는 이 주행이 답하지 않는다. 정렬 규칙이 없으면 0.12 ~ 0.21 m 턱을 옆으로 내려가 도착할 수도 있다. 17.18-3 의 12-12 주행(빈 지도, 당시 규칙)은 도달 · 낙하 없음, 모서리 0.09 m 였다.
+
+**하지 않은 것**: 로봇 기본 구성 주행, 오늘 스택으로 층 경로를 켠 대조 주행, 반복, 다른 경사로(`fwr305` ~ `307`), 계단, 실제 건물 지도. 1회 결과다.
+
+### 18.16 가짜 벽만 켜는 스위치, 옆이 열린 경사로 주행 1회 (2026-12-23)
+
+사용자 질문 "경사로나 계단 옆에 가짜벽이 생성되면 그것 만으로도 주행이 되는거 아닌가?" 뒤 선택 "스위치 넣고 1회". elevation 코드와 하니스 스크립트는 바꾸지 않았다.
+
+**바꾼 것** (navi_nav2 `nav2_level_route_planner`, 커밋하지 않음)
+
+- `level_route.side_walls_only`(bool, 기본 `false`, configure 때 읽음). `enabled: true` 와 함께 `true` 면 flight 옆면을 벽으로 둔 사본(`makeBandedCopy`)에서 NavFn 이 낸 경로를 그대로 쓴다. 층 판단, 대기점과 flight 위 직선, 경로 기억, `blocked_flight`, `wall_cross` 는 돌지 않는다. 상태 줄은 `decision=fallback … reason=side_walls_only`.
+- gtest `test_level_route_planner` 3건(기본 동작은 아래 대기점까지 나감 / 스위치를 켜면 발치에서 꺾음 / 스위치를 켜면 표시 칸을 피해 돌아가지 않음). 패키지 46건 통과. 사본에 벽을 넣지 않게 일부러 고쳤을 때 새 시험 2건이 실패하는 것을 보고 되돌렸다.
+
+**주행 전 계산** (저장소의 NavFn `navfn.cpp` 를 기록된 전역 costmap 에 그대로 돌림, A*)
+
+- 재현 확인: 12-22 costmap 에서 9.74 m. 기록된 첫 계획 9.73 m 와 평균 0.010 m 차이.
+- 12-16 costmap 에 옆 벽만 넣으면 12.67 m. 경사로를 길이 방향으로 내려와 발치 끝으로 나가고, 발치 모서리 바로 뒤 skirt 를 0.8 m(32 pose) 지난다. 12-16 로그의 "plain plan (12.7 m) crosses 32 cells" 와 같은 경로다. 표시 칸까지 막으면 15.33 m(로그 15.3 m).
+- 정정: 이 계산 전에 사용자에게 "12.7 m 경로가 경사로 밖 어딘가의 지형 표시를 넘고 그 자리는 기록에 없다"고 한 것은 틀렸다. 넘는 곳은 발치 모서리 뒤 skirt 다. 같은 날 정정했다.
+
+**조건**
+
+- 과제 · 지도 · elevation 인자는 18.15 와 같다. Nav2 는 `GUARD_TERRAIN_NAV=1` 그대로(`LevelRoutePlanner`, `LaneAlignCritic`, footprint gate, 탈출 켬)에 `side_walls_only: true` 한 줄만 `GUARD_NAV_SED` 로 넣었다. `use_astar: true`(하니스와 로봇 기본 설정이 같다). 로봇 기본 구성이 아니다.
+- 비교 기준 둘은 다시 돌리지 않은 기록이다: 전체 규칙 12-16 `guard_g05_side_20261216_204128`, 벽 없음 12-22 `guard_nf1_side_20261222_184424`(18.15). 12-16 뒤 스택에서 달라진 것은 18.15 에 적은 것과 같다. 12-16 회귀는 `GUARD_NAV_SED` 로 `blocked_flight: stop` · `wall_cross: avoid` 두 줄을 넣어 돌렸고(그 주행의 `run.log`), 오늘은 넣지 않았다(기본값 `log`). `side_walls_only` 에서는 둘 다 돌지 않는다.
+
+```bash
+cd ~/data/haechi_sim/scripts && SIM_DATA_ROOT=~/data/guard_envs GUARD_DOMAIN=142 GUARD_MAP=mapped_hs/map_terrain.yaml GUARD_TERRAIN_NAV=1 \
+  GUARD_NAV_SED='s/^( *)level_route:(.*)$/\1level_route:\2\n\1  side_walls_only: true/' \
+  ./guard_run.sh fwr308 sw1_side --start 1 --goals "beside" --timeout 150 \
+  --elev "drop_guard:=true flight_skirt:=0.6 speed_limit:=true stairs_obstacle:=true body_wall:=true stairs_map:=$HOME/data/guard_envs/fwr308_isaac/out/mapped_hs/map_stairs.yaml"
+```
+
+**결과** (시뮬 시간. 오늘 기록은 `guard_sw1_side_20261223_102526`)
+
+| | 전체 규칙 (12-16 기록) | 가짜 벽만 (오늘) | 벽 없음 (12-22 기록) |
+|---|---|---|---|
+| 도착 | 도착, 56.6 s | **도착, 61.6 s** | 도착 못 함(196 s 에 취소) |
+| 낙하 | 없음 | 없음 | 없음 |
+| 멈춤 | 없음 | 없음(제어기 중단 1회, 0 명령 0.4 s) | 약 160 s |
+| 경사로 옆면을 넘는 계획 | 73개 중 0 | **71개 중 0** | 220개 중 220 |
+| skirt 위를 지나는 계획(3 pose 이상) | 73개 중 0 | **71개 중 35** | 세지 않음 |
+| flight 위에서 축과 어긋남 | 최대 3.1°, 평균 2.3° | 최대 4.0°, 평균 2.8° | 평균 73.8°, 최대 90° |
+| 발치 선을 지날 때 | 중앙에서 0.01 m, 2° | 중앙에서 0.21 m, 2° | 지나지 않음 |
+| 발치 뒤 10° 넘게 돌기 시작한 곳 | 0.83 m 지나서 | 0.79 m 지나서 | — |
+| 8° 넘게 틀어진 채 발자국이 구역에 걸친 시간(내려온 뒤) | 0 s | 0 s | — |
+| 몸 중심이 skirt 위를 간 거리 | 0.72 m(띠의 끝) | 0.90 m | — |
+| "all 2000 trajectories collide" | 0줄 | 10줄(0.2 s 동안 1회) | 34줄 |
+| 판정 | PASS | PASS | FAIL [REACH, STALL] |
+
+**계획이 주행 중에 바뀌었다** (가짜 벽만)
+
+- 0 ~ 26.6 s 의 계획 31개는 모두 발치 0.9 ~ 1.3 m 앞(경사로 높이 0.14 ~ 0.21 m)에서 꺾기 시작해 발치 선을 축과 46 ~ 62° 로 비스듬히 나간다. 나가는 자리는 낮은 쪽 옆 선에서 0.26 ~ 0.61 m 다. 그리고 발치 뒤 skirt 를 0.84 m 가로지른다(비용 152 ~ 225, 벽 아님).
+- 27.5 s(로봇은 발치 2.2 m 위)에 계획이 발치를 곧게 지나 skirt 끝을 돌아가는 길(발치 뒤 1.6 ~ 1.9 m 까지 나감, skirt 위 0)로 바뀌었다. 32.3 s 에 한 번 가로지르는 길로 되돌아갔다가 0.5 s 뒤 다시 돌아가는 길이 됐다. 발치를 지난 뒤 41.9 ~ 43.9 s 의 3개는 다시 skirt 위다.
+- 같은 NavFn 을 기록된 costmap 스냅샷에 돌리면 기록된 계획이 그대로 나온다(바뀌기 전후 모두, 평균 0.01 ~ 0.06 m 차이). 스냅샷과 출발점을 엇갈려 넣은 48 조합 중 43 이 스냅샷을 따른다(25.5 s 까지의 스냅샷은 가로지르는 길, 28.1 s 부터는 돌아가는 길). 그 사이에 가로지르는 자리의 칸은 바뀌지 않았고(152 ~ 225 그대로) 낮은 쪽 옆 선 둘레(발치에서 0.5 ~ 2.5 m 구간)에서 118칸이 새로 막힌 칸이 됐다. 나머지 5 조합은 반대로 나와, A* 의 선택이 출발 칸과 지도의 작은 차이에 민감하다.
+- 같은 스냅샷 · 같은 출발점에서 Dijkstra 는 처음부터 끝까지 돌아가는 길을 낸다(skirt 위 0, 발치 뒤 1.36 m 까지). NavFn 의 칸 비용(50 + 0.8 × cost)을 경로를 따라 더하면 A* 경로가 8 ~ 15 % 비싸다(0 s: 12.69 m · 19,024 대 15.11 m · 17,624).
+- 그래서 옆 벽은 옆면을 넘는 길을 막지만(0/71) 발치 뒤 skirt 를 가로지를지는 정하지 않는다. 전체 규칙은 대기점(발치 뒤 1.6 m, `flight_skirt_foot` 1.2 m 보다 멀다)을 지나게 해서 0/73 이다.
+
+**발치를 곧게 지난 까닭**
+
+- 로봇이 꺾는 지점에 오기 전에 계획이 바뀌었다(26.6 s 에 로봇은 발치 2.5 m 위, 꺾는 지점은 0.9 m 위). 대각선 계획을 든 채 발치에 닿는 경우는 이 주행에 없다.
+- 발치를 지날 때의 계획(33.7 ~ 34.6 s)은 발치 선에서 23 ~ 38° 꺾였고, 로봇은 방향을 2° 로 둔 채 옆으로 0.2 m 옮겨 갔다. 두 주행 모두 몸이 구역을 다 빠져나간 뒤에 돌았다(위 표). `LaneAlignCritic` 발자국 가드(17.32)가 요구하는 대로다. 평가 항목별 비용을 직접 재지는 않았다.
+
+**그 밖의 기록**
+
+- 제어기 중단 1회: 약 11 s, 높은 단 위에서 돌던 중(제어기 자세 기준 경사로 머리에서 단 쪽으로 1.0 m). "all 2000 trajectories collide: centre cost 247, footprint cost 254, first collision at step 0" 10줄이 0.2 s 안에 나오고 `follow_path` 가 중단, 지역 costmap 을 비운 뒤 재개했다. 0 명령 0.36 s. 2 Hz 로 남은 지역 costmap 스냅샷(11.2 s, 11.7 s)에는 발자국 밑에 비용이 없어 이 절에서는 원인을 확인하지 못했다(18.17 에서 확인: 낙차 가드의 입력 정체 fail-safe 가 한 주기 켜졌다). 스위치는 계획기의 전역 사본만 바꾸고 지역 costmap 은 건드리지 않는다. 12-16 기록에는 이 경고가 없다.
+- 46 s 까지 두 주행의 진행은 거의 같다(9.96 m 대 10.45 m). 그 뒤 가짜 벽만 쪽은 4.15 m 를 평균 0.27 m/s, 전체 규칙 쪽은 4.77 m 를 0.45 m/s 로 갔다. 가짜 벽만 쪽은 발치 뒤 끝까지 0.30 m/s 제한(`side_back` 17.5 s 포함)이 걸렸고 전체 규칙 쪽은 발치 뒤 7.9 s 동안 제한이 없었다. 까닭은 보지 않았다. 각 1회라 5 s 차이에 뜻을 두기 어렵다.
+- 후진 명령은 둘 다 높은 단 위에서 돌 때뿐이다(오늘 0.9 m, 12-16 0.6 m). 복구 동작(spin · backup · wait)은 없다.
+
+**18.14 에 주는 뜻**
+
+- 옆면을 넘는 계획을 없애는 데는 층 지도 · 층 판단 없이 옆 벽만으로 됐다(220/220 → 0/71). 이 한 과제에서는 도착도 했다.
+- 옆 벽이 하지 않는 일은 발치 뒤의 길이다. 계획의 절반이 skirt 를 가로질렀고, 대각선 계획이 사라진 것은 A* 의 선택이 뒤집힌 결과다. 이것을 정해 주는 것은 대기점(전체 규칙)이거나, 탐색을 Dijkstra 로 바꾸는 것이다(오프라인 계산뿐, 주행하지 않음).
+- 발치에서 몸을 곧게 둔 것은 이번에도 `LaneAlignCritic` 이다(로봇 기본값은 꺼짐). 로봇 기본 구성에 옆 벽만 켰을 때 어떻게 되는지는 이 주행이 답하지 않는다.
+
+**하지 않은 것**: 반복, 다른 경사로(`fwr305` ~ `307`), 계단, 올라가기, 로봇 기본 구성에서 옆 벽만, 오늘 스택으로 전체 규칙 대조 주행, `use_astar: false` 주행, 제어기 중단의 원인 추적(18.17 에서 함), 실제 건물 지도. 1회 결과다.
+
+**정정** (같은 날, 18.17 을 쓰면서)
+
+- 이 절에서 로봇의 "위치" · "몸 중심" 은 하니스가 기록한 라이다 지점이다. Nav2 가 계획하고 조종하는 base_link 는 몸 기준으로 그보다 앞 0.23 m, 오른쪽 0.105 m 다(`guard_eval.py` 의 `BASE`). 위 표와 글의 위치 · 시각은 그만큼 어긋난다. 계획 수, 옆면 통과, 계획이 바뀐 까닭, 속도는 그대로다. base_link 로 다시 잰 값:
+
+| | 전체 규칙 (12-16 기록) | 가짜 벽만 (오늘) |
+|---|---|---|
+| 발치 선을 지날 때 걸어 본 줄(l = 0)에서 | 0.07 m | 0.02 m 안 |
+| 경사로 위에서 옆으로 간 거리(머리 선 → 발치 선) | 0.01 m | 0.23 m(목표 쪽으로, 마지막 1 m 에서 0.27 m) |
+| 몸이 경사로에 걸쳐 있는 동안 옆으로 간 거리 | 0.04 m | **0.56 m**, 몸 방향은 축에서 4.0° 안 |
+| 그동안 몸 가장자리와 옆 선 | 0.73 m | 0.42 m |
+| 발치 뒤 10° 넘게 돌기 시작한 곳 | 1.08 m 지나서 | 1.04 m 지나서 |
+| skirt 위를 간 거리 | 0 | 0.64 m |
+
+- 표의 "발치 선을 지날 때 중앙에서 0.21 m" 는 라이다 지점의 값이고, "발치를 곧게 지난 까닭" 의 "옆으로 0.2 m 옮겨 갔다" 는 작게 잡은 것이다. 몸은 곧았지만 base_link 는 경사로 마지막 1 m 와 발치 뒤 0.7 m 에서 목표 쪽으로 0.6 m 옮겨 갔다. 전체 규칙 쪽은 0.04 m 다. 계단에서 본 것(18.17)과 같은 모습이다.
+
+### 18.17 가짜 벽만 켜고 계단 주행 1회 (2026-12-23)
+
+18.16 뒤 사용자 선택 "계단 1회". 코드와 하니스 스크립트는 바꾸지 않았다(18.16 의 스위치 그대로).
+
+**조건**
+
+- 환경 `fws303`: 계단 6단(단 높이 0.134 m, 디딤판 0.298 m, 높이 0.81 m), 폭 3.0 m, 양옆이 열려 있다. 높은 단은 계단보다 넓어서 계단 옆의 단 가장자리는 낙차다. 등록은 `mapped_hs/map_stairs.yaml`(source points). 게이트는 `zl=1.5 zr=1.5 ll=1.45 lr=1.45 db=1.6 dt=1.6`, 구역 길이 1.69 m.
+- 이 절의 좌표는 게이트 좌표다. s 는 발치 선에서 오르는 쪽으로, l 은 오르는 쪽을 볼 때 왼쪽으로 잰다. 옆 선은 l = ±1.5.
+- 로봇의 위치는 base_link 다. 하니스가 기록한 라이다 지점에 `guard_eval.py` 의 `BASE`(앞 0.23 m, 오른쪽 0.105 m)를 더했다. 몸은 base_link 에서 앞 0.54 m, 뒤 0.76 m, 좌우 0.28 m 의 사각형(`FOOT`)이다.
+- 과제 side: 높은 단 위(s 3.53, l −0.75, 오르는 쪽을 봄)에서 계단 왼쪽 옆 바닥(s 1.11, l 2.77, 옆 선에서 1.27 m 밖)으로.
+- elevation 인자 · 지도 · Nav2 구성은 18.16 과 같다(`GUARD_TERRAIN_NAV=1` 에 `side_walls_only: true` 한 줄). 로봇 기본 구성이 아니다(`LaneAlignCritic` 켬).
+- 비교 기준은 다시 돌리지 않은 12-16 기록 `guard_g05_side_20261216_204529`(전체 규칙)이다. 벽 없음 주행은 이 계단에서 하지 않았다.
+
+```bash
+cd ~/data/haechi_sim/scripts && SIM_DATA_ROOT=~/data/guard_envs GUARD_DOMAIN=142 GUARD_MAP=mapped_hs/map_terrain.yaml GUARD_TERRAIN_NAV=1 \
+  GUARD_NAV_SED='s/^( *)level_route:(.*)$/\1level_route:\2\n\1  side_walls_only: true/' \
+  ./guard_run.sh fws303 sw1_side --start 1 --goals "beside" --timeout 150 \
+  --elev "drop_guard:=true flight_skirt:=0.6 speed_limit:=true stairs_obstacle:=true body_wall:=true stairs_map:=$HOME/data/guard_envs/fws303_isaac/out/mapped_hs/map_stairs.yaml"
+```
+
+**주행 전 계산** (12-16 기록의 전역 costmap, 같은 출발 · 목표, 저장소의 NavFn)
+
+| | 길이 | 계단 위 | 발치 뒤 |
+|---|---|---|---|
+| 기록된 첫 계획(전체 규칙) | 10.53 m | 걸어 본 줄(l = 0)로 곧게 | 1.6 m 나가서 돈다 |
+| 벽 없음, A* | 5.17 m | 머리로 들어가 s 0.91(높이 0.54 m)에서 왼쪽 옆면을 넘는다 | — |
+| 가짜 벽만, A* | 6.36 m | l 0.13 → 1.17 로 비스듬히(최대 44°), 옆 선에서 0.33 m | 가짜 벽 끝을 돌아 skirt 를 가로지른다(31 pose, 비용 최대 225) |
+| 가짜 벽만, Dijkstra | 9.07 m | l −0.12 → 0.25(최대 13°) | 1.33 m 나가 skirt 끝을 돈다(skirt 위 0) |
+
+**결과** (시뮬 시간. 오늘 기록은 `guard_sw1_side_20261223_105712`)
+
+| | 전체 규칙 (12-16 기록) | 가짜 벽만 (오늘) |
+|---|---|---|
+| 도착 | 도착, 45.7 s | **도착, 43.3 s** |
+| 낙하 | 없음 | 없음 |
+| 멈춤 | 없음 | 없음(0 명령 0.2 s, 0.5 s 각 1번) |
+| 계단 옆면을 넘는 계획 | 57개 중 0 | **51개 중 0** |
+| 계단 위에서 축과 8° 넘게 비스듬한 계획 | 계단에 걸친 32개 중 1(최대 10°) | **33개 중 32**(20° 넘는 것 16, 최대 47°) |
+| skirt 위를 지나는 계획(3 pose 이상) | 0 | 10 |
+| 옆으로 간 거리, 머리 선 → 발치 선 | 0.01 m (l −0.03 → −0.02) | 0.13 m (l 0.21 → 0.34) |
+| 옆으로 간 거리, 몸이 계단에 걸쳐 있는 동안 | 0.04 m (16.0 ~ 27.9 s) | **0.60 m** (18.6 ~ 30.9 s, l 0.16 → 0.76) |
+| 그동안 몸 방향 | 축에서 최대 3.2° | 최대 3.5° |
+| 그동안 몸 가장자리와 옆 선 | 1.15 m | 0.46 m |
+| 그동안 옆 속도 명령 | 최대 0.06 m/s | 최대 0.19 m/s(0.10 m/s 넘은 시간 4.6 s) |
+| 기울기 최대 | 25.0° | 24.9° |
+| 그동안의 계획이 발치 선을 지나는 자리 | l = 0.00 | l 0.66 → 0.35 |
+| 발치 뒤 10° 넘게 돌기 시작한 곳 | 1.26 m 지나서 | 1.01 m 지나서 |
+| 8° 넘게 틀어진 채 몸이 구역에 걸친 시간(내려온 뒤) | 0 s | 0 s |
+| 발치 뒤 가장 멀리 나간 곳 | 1.43 m | 1.13 m |
+| skirt 위를 간 거리 | 0 | 0.61 m(띠의 끝) |
+| 머리 선 / 발치 선 / 도착 | 17.7 / 25.0 / 45.7 s | 20.2 / 27.5 / 43.3 s |
+| 간 거리 | 10.3 m | 9.5 m |
+| "all 2000 trajectories collide" | 0줄 | 4줄(0.05 s 동안 1회) |
+| 판정 | PASS | PASS(진입 yaw 1.4°) |
+
+**계획** (가짜 벽만)
+
+- 0 ~ 6.3 s 의 8개는 머리 선 l −0.02 ~ 0.11 로 들어가 발치 선 l 1.13 ~ 1.18(옆 선에서 0.32 ~ 0.37 m)로 나간다. 계단 위 진행 방향이 축과 31 ~ 35°, 가장 가파른 곳은 42 ~ 47° 다. 가짜 벽 끝을 0.1 m 지나 돌아서 skirt 를 가로질러(24 ~ 25 pose, 비용 최대 225) 목표로 간다. 길이 5.7 ~ 6.4 m.
+- 7.3 s 부터는 skirt 끝을 돌아가는 길이다(발치 뒤 1.3 ~ 1.4 m 까지, skirt 위 0, 7.3 s 의 것 8.4 m). 계단 위는 끝까지 비스듬하다(10 ~ 21°, 발치 선 l 0.35 ~ 0.66). 34.7 · 35.7 s 의 2개는 skirt 끝에 5 · 8 pose 걸친다.
+- 같은 NavFn 을 기록된 스냅샷에 돌리면 32개 중 31개가 기록과 0.10 m 안이다. 나머지 하나는 바뀐 순간(7.3 s)의 것으로 0.9 s 뒤 스냅샷에서는 0.02 m 로 맞는다. 스냅샷 6 × 출발점 5 조합에서 +2.7 s 까지의 스냅샷은 전부 가로지르는 길, +5.5 s 는 0.0 s 출발점만, +8.2 s 부터는 전부 돌아가는 길이다. +5.5 → +8.2 s 사이에 skirt 의 696칸은 하나도 바뀌지 않았고 가로지르는 계획이 밟는 227칸 중 4칸만 값이 달라졌다. 18.16 과 같다: A* 의 선택이 지도의 작은 차이에 뒤집힌다.
+- Dijkstra 는 30 조합 전부 돌아가는 길이다(A* 경로가 NavFn 칸 비용으로 0 ~ 6 % 비싸다). Dijkstra 로도 계단 위는 12 ~ 22° 비스듬하다. 등록 계단의 칸 비용이 폭 전체에 8 로 같고 목표가 옆에 있어, 옆 벽 안에서는 비스듬한 길이 가장 싸기 때문이다.
+- 전체 규칙은 게이트의 네 점(대기점 · 발치 · 머리 · 대기점)을 이어 걸어 본 줄 위에 경로를 놓는다(계단에 걸친 32개 모두 발치 선에서 l = 0.00). 옆 벽은 이 일을 하지 않는다.
+
+**계단 위와 발치** (가짜 벽만)
+
+- 머리 선에서 발치 선까지 base_link 는 목표 쪽으로 0.13 m 옮겨 갔다(단 모서리를 지날 때 l 0.18, 0.18, 0.21, 0.23, 0.27, 발치 선 0.34). 계획이 요구한 것보다 적다. 몸이 계단에 걸치기 시작할 때(18.5 s)의 계획은 발치 선을 l 0.66 으로 지나는 길, 곧 계단 위에서 0.5 m 옆으로 가는 길(13°)이었다. 계획은 약 0.9 s 마다 로봇이 있는 곳에서 다시 시작해서, 지나는 자리가 0.66 → 0.35 로 줄었다(base_link 와 그때의 계획 사이는 내내 0.03 m 안이다). 이 구간의 옆 속도 명령은 합쳐 0.27 m, 실제 옆 이동은 0.11 m 다(몸 기준).
+- 발치 선을 지난 뒤가 더 크다. 몸 뒤쪽이 아직 계단 위에 있는 3.4 s 동안(27.5 ~ 30.9 s) 0.75 m 나아가며 옆으로 0.42 m 를 더 옮겼다(진행 방향이 축과 29°, 옆 속도 명령 평균 0.16 m/s). 몸이 계단에 걸쳐 있는 동안의 옆 이동은 모두 0.60 m 다. 몸 방향은 내내 축에서 3.5° 안이라 몸을 돌리지 않은 옆걸음이다. 몸 가장자리는 옆 선에서 0.46 m 까지 갔다.
+- 전체 규칙 쪽은 같은 구간에 0.04 m 다(발치 선을 지난 뒤의 옆 속도 명령 0). 계획이 발치 뒤 1.6 m 의 대기점까지 줄 위에 있기 때문이다.
+- 몸을 축에 둔 것은 `LaneAlignCritic` 으로 본다(평가 항목별 비용은 재지 않았다). 이것이 꺼진 로봇 기본 구성에서 비스듬한 계획을 어떻게 따르는지는 이 주행이 답하지 않는다.
+
+**발치 뒤**
+
+- 가짜 벽만 쪽이 0.25 m 일찍 돌고(1.01 대 1.26 m) 0.30 m 덜 나갔다(1.13 대 1.43 m). 34.4 ~ 36.3 s 에 skirt 끝을 0.61 m 지났다.
+- 발치 선에서 도착까지 15.8 s(12-16 은 20.7 s), 머리 선까지는 2.5 s 늦었다. 합쳐 2.4 s 빠르다. 각 1회라 뜻을 두기 어렵다.
+- 후진 명령은 오늘 1.0 m 로 전부 높은 단 위에서 돌 때다(12-16 은 0.7 m). 복구 동작은 없다.
+
+**제어기 경고의 원인** (18.15 · 18.16 에서 확인하지 못한 것)
+
+- 4.9 s 에 "all 2000 trajectories collide … centre cost 253, footprint cost 254, first collision at step 0" 4줄과 "Optimizer fail to compute path" 2줄. 0 명령 0.2 s, `follow_path` 중단은 없다.
+- 그 0.11 s 앞에 `terrain_grid_node` 의 ERROR 가 있다: "drop guard: terrain map stamp 1.0 s old (no point cloud fused, or clocks apart) -> everything outside the footprint lethal (fail-safe)". 낙차 가드의 입력 정체 fail-safe(`drop_input_timeout` 1.0 s)다. 그 순간의 지형 격자 스냅샷 한 장은 40,000칸 중 39,601칸이 100 이고(남은 399칸이 발자국), 지역 costmap 스냅샷 한 장은 10,000칸 중 9,984칸이 막힌 칸이다. 앞뒤 0.5 s 의 스냅샷은 평소대로다(7 %, 26 %).
+- 지역 costmap 이 지형 격자를 받는 간격(평소 벽시계 0.1 s)이 그때 0.80 s 였다. 이 주행의 시뮬 시간은 벽시계의 1.33배라 1.06 s 다. 주행 중 0.25 s 넘는 끊김은 그것 말고 9번이고 모두 0.5 s 이하다.
+- 18.15 · 18.16 의 같은 경고도 전부 이 ERROR 뒤에 온다: 18.16 주행 1묶음(0.12 s 뒤, 제어기 중단 1회), 18.15 주행 3묶음(0.07 ~ 0.11 s 뒤). 세 주행의 5묶음 전부다. 12-16 기록 둘에는 이 ERROR 도 경고도 없다(그때 코드에 이 fail-safe 가 있었는지는 확인하지 않았다).
+- 지형 지도가 왜 그만큼 끊겼는지는 보지 않았다. ground truth 와 SLAM 자세 기록에는 0.21 s 넘는 간격이 없다. 계획기 스위치는 이 경로에 닿지 않는다.
+- 8.2 ~ 8.7 s 의 0 명령 0.5 s 는 로그에 대응하는 줄이 없다. 원인 미확인.
+
+**18.14 에 주는 뜻**
+
+- 계단에서도 옆면을 넘는 계획은 옆 벽만으로 없어졌고(0/51) 이 한 과제는 도착했다.
+- 옆 벽이 하지 않는 일이 하나 더 드러났다. flight 위와 발치의 길을 걸어 본 줄에 붙들지 않는다. 목표가 옆에 있으면 계획이 비스듬해지고(A* 31 ~ 35°, Dijkstra 로도 12 ~ 22°), 로봇은 몸이 flight 에 걸친 채 목표 쪽으로 옆으로 0.6 m 움직였다(계단 0.60 m, 18.16 경사로 0.56 m, 전체 규칙은 둘 다 0.04 m). 대부분은 base_link 가 발치 선을 지난 뒤, 몸 뒤쪽이 아직 flight 위일 때다.
+- 그때 몸이 축에 맞은 채였던 것은 계획기가 아니라 제어기 쪽 규칙 덕이다. 층 경로를 지우고 옆 벽만 남길지는 이 규칙을 로봇에서 켤지와 함께 정해야 한다.
+
+**하지 않은 것**: 반복, 다른 계단(`fws304` 등), 올라가기, 로봇 기본 구성에서 옆 벽만, 오늘 스택으로 전체 규칙 대조 주행, 이 계단의 벽 없음 주행, `use_astar: false` 주행, 지형 지도가 끊긴 까닭, 실제 건물 지도. 1회 결과다.
+
+### 18.18 가짜 벽만 켜고 무작위 지형 50과제 (2026-12-23)
+
+18.17 뒤 사용자 요청 "random지형 시뮬레이션 돌려봐 50개정도 병렬로". 저장소의 코드와 하니스 스크립트는 바꾸지 않았다(18.16 의 스위치 그대로). 묶음을 돌린 스크립트와 집계 스크립트는 저장소 밖 `~/data/guard_envs/batch_sw2_20261223/` 에 있다.
+
+**조건**
+
+- 과제 50개: 지도(`mapped_hs`)가 있는 무작위 지형 31곳의 층 사이 과제 전부다. round(왕복) 31, side(높은 단에서 flight 옆 바닥으로) 15, down(내려가기) 4. 출발 · 목표는 12-16 기록과 같고 과제마다 1회다. 시간 제한은 목표마다 벽시계로 round 300 s, side · down 150 s 다.
+- 지형: 계단 1줄 10곳(`fws301` ~ `304`, `fts201` ~ `206`), 경사로 1줄 10곳(`fwr305` ~ `308`, `ftr207` ~ `212`), 2구간 6곳(`cxn` ㄱ자, `cxt` 2단, `cxd` 양쪽), flight 위에 상자가 놓인 5곳(`cxd403o`, `cxd406o`, `fto201`, `fto202`, `fto208`).
+- `fto202` 는 하나뿐인 계단이 상자로 완전히 막혀 갈 수 없는 과제다. 전체 규칙에서는 상자 앞 정지가 의도한 동작이다(17.27 ~ 17.29). 아래에서 "갈 수 있는 49과제" 는 이것을 뺀 것이다.
+- 구성은 18.16 · 18.17 과 같다(`GUARD_TERRAIN_NAV=1` 에 `side_walls_only: true` 한 줄). 로봇 기본 구성이 아니다(`LaneAlignCritic` 켬).
+- 시뮬레이터 2개를 동시에 돌렸다(DDS 141 · 142, 13:01:37 ~ 14:16:05). 재시도 1번: `fwr308` side 의 첫 시도가 "simulator not publishing" 으로 끝나 다시 돌렸다.
+- 비교 기준은 다시 돌리지 않은 12-16 기록이다. `ftr` · `fts` 21과제는 `m09`(`blocked_flight: stop` 만), 나머지 29과제는 `g05` · `g06` · `g07`(`blocked_flight: stop` + `wall_cross: avoid`). 그때와 오늘의 Nav2 파라미터 차이는 두 costmap 의 `zone_layer` + `use_maximum: true`, `collision_monitor.slowdown_floor_velocity [0.2, 0.4]`, 층 경로 patch 다. 오늘 스택으로 전체 규칙을 다시 돌린 것은 아래 대조 주행 3개뿐이다.
+- 좌표와 로봇 위치는 18.17 과 같다(게이트 좌표 s · l, base_link). 시간은 목표를 받은 때부터의 시뮬 시간이다.
+
+```bash
+# 과제 하나. worker.sh 가 대기열에서 꺼내 DDS 141 · 142 에 하나씩 돌린다
+cd ~/data/haechi_sim/scripts && SIM_DATA_ROOT=~/data/guard_envs GUARD_DOMAIN=141 GUARD_MAP=mapped_hs/map_terrain.yaml GUARD_TERRAIN_NAV=1 \
+  GUARD_NAV_SED='s/^( *)level_route:(.*)$/\1level_route:\2\n\1  side_walls_only: true/' \
+  ./guard_run.sh <env> sw2_<과제> --start <N> --goals "<목표들>" --timeout <T> \
+  --elev "drop_guard:=true flight_skirt:=0.6 speed_limit:=true stairs_obstacle:=true body_wall:=true stairs_map:=$HOME/data/guard_envs/<env>_isaac/out/mapped_hs/map_stairs.yaml"
+# 묶음 전체(과제 목록은 queue_all.txt), 집계
+B=~/data/guard_envs/batch_sw2_20261223 && bash $B/launcher.sh $B sw2
+python3 -I $B/analysis/agg.py && python3 -I $B/analysis/mkdoc.py
+```
+
+**결과** (오늘 기록은 `guard_sw2_<과제>_20261223_*`)
+
+| | 전체 규칙 (12-16 기록) | 가짜 벽만 (오늘) |
+|---|---|---|
+| 모든 목표에 도착한 과제(갈 수 있는 49과제 중) | 49 | **47** |
+| 도착한 목표(`fto202` 의 3개 제외) | 99 / 99 | 94 / 99 |
+| 낙하 | 0 | **0** |
+| 30 s 정지 | 0 | **1** |
+| 복구 동작 | 3번 / 1주행 | 4번 / 2주행 |
+| 0 명령 2 s 이상 | 2번 / 1주행 | 37번 / 3주행 |
+| 낙차 0.30 m 이상을 넘는 계획 | 133개 / 8주행 | **1558개 / 29주행** |
+| 몸과 같은 층 낙차 가장자리 0.30 m 안 / 0.10 m 안 | 12 / 0 주행(최소 0.16 m) | 16 / **1** 주행(최소 **0.01 m**) |
+| flight 통과(구역 길이의 0.7 이상) | 99번 | 95번 |
+| 그동안 옆으로 간 거리: 중앙값 / 최대 / 0.3 m 넘음 | 0.04 m / 0.39 m / 1번 | **0.25 m / 1.30 m / 39번** |
+| 그동안 걸어 본 줄에서 벗어난 최대: 중앙값 / 최악 | 0.09 m / 0.56 m | 0.30 m / 1.38 m |
+| 그동안 몸 모서리와 옆 선: 최소 / 0.3 m 안 / 넘음 | 0.04 m / 21번 / 0번 | −0.55 m / 32번 / **4번** |
+| flight 옆·앞 1.5 m 안에 머문 시간(몸이 flight 밖) | 1443 s(60 s 넘은 주행 2) | 1710 s(60 s 넘은 주행 2) |
+| 주행 시간 합, 둘 다 도착한 47과제 | 4351 s | 5233 s (과제별 차이 중앙값 +6.1 s, −10 ~ +186 s) |
+| 간 거리 합, 같은 과제 | 1208 m | 1365 m |
+| 평가기 PASS / FAIL | 42 / 8 | 41 / 9 |
+| "Controller patience exceeded" | 2줄 / 2주행 | 13줄 / 8주행 |
+| "Failed to make progress" | 0줄 / 0주행 | 20줄 / 4주행 |
+| "Optimizer fail to compute path" | 850줄 / 14주행 | 124줄 / 14주행 |
+| 계획 실패("failed to create plan") | 46줄 / 8주행 | 19줄 / 7주행 |
+| 지형 지도 정체 fail-safe | 4줄 / 4주행 | 23줄 / 17주행 |
+
+- 평가기 FAIL 사유: 오늘 REACH 3 · ENTRY 4 · EDGE 1 · FP_MEM 1 · STALL 1(`ftr207` side 는 REACH 와 STALL 둘 다), 12-16 은 ENTRY 5 · FP_MEM 2 · REACH 1.
+- 복구 동작은 오늘 `cxd403o` 3번 · `fto202` 1번, 12-16 은 `fto202` 3번이다. 2 s 넘는 0 명령은 오늘 `cxd403o` 32번(합 208 s) · `ftr207` side 3번 · `fto202` 2번, 12-16 은 `fto202` 2번이다.
+
+**도착하지 못한 2과제** (flight 발치에서 계획과 정렬 규칙이 어긋난다)
+
+- `cxd406o` round, 0/4: 첫 목표 `top` 이 시간 초과(시뮬 319 s)로 끝나 나머지 목표는 보내지 않았다. 가까운 경사로는 상자(0.4 × 2.5 m)로 막혀 있어 먼 경사로로 가야 한다. 로봇은 35 s 부터 끝까지 먼 경사로의 발치 옆(s −0.25, l −1.8, 오르는 쪽에서 약 120 ~ 150° 틀어짐)에서 앞뒤로만 움직였다(마지막 40 s 의 명령은 속도 중앙값 0.2 m/s, 후진 52 %). 복구 동작 0, "all trajectories collide" 0줄. 계획은 전부 발치 선을 l −0.87 에서 축과 53 ~ 71° 로 지난다. 12-16 기록의 계획은 l 0.00, 0° 다.
+- `ftr207` side, 0/1: 경사로를 가운데로 내려와 발치 선 0.29 m 앞에서 돌기 시작했고(몸 뒤끝은 아직 s 1.05), 발치 선을 0.02 m 넘은 곳이 가장 멀리 간 곳이다. 약 50 s 부터 136 s 까지 s 0.05 ~ 0.17 에서 축과 90° 로 선 채 맴돌았고, "Controller patience exceeded" 뒤 35 s 정지, 시간 초과(시뮬 171 s)로 끝났다. 계획은 발치 선을 따라(s 0.0 ~ 0.1) 옆 벽 끝에 붙어 돈다. 12-16 기록은 발치 선을 1.14 m 지나서 돌기 시작했다(가장 멀리 1.20 m).
+- 둘 다 계획이 flight 끝에서 바로 꺾인다. `LaneAlignCritic` 의 진입 · 발자국 가드(17.18, 17.32)는 몸이 flight 끝에 걸친 채 축에서 8° 넘게 틀어진 자세를 막는다. 전체 규칙은 대기점(발치 · 머리에서 1.6 m)까지 걸어 본 줄 위에 경로를 놓아서 둘이 부딪히지 않는다. 옆 벽은 그 직선 구간을 만들지 않는다.
+- 같은 꼴로 늦은 과제가 하나 더 있다. `cxd403o` round 는 4/4 도착했지만 371 s 가 걸렸다(12-16 은 185 s). 경사로 발치 모서리(s −0.35, l 1.5, 축에서 129°)에 약 180 s 서 있다가("Failed to make progress" 10줄) 발치 앞 1 m 로 나가 정렬한 뒤 올라갔다.
+
+**대조 주행 5개** (원인 확인용, 14:13:44 ~ 14:22:10, 시뮬레이터 2개. 기록 `guard_c2n_*` = 가짜 벽만 + 정렬 끔, `guard_c2f_*` = 전체 규칙)
+
+| 과제 | 가짜 벽만 (묶음) | 가짜 벽만 + `LaneAlignCritic` 끔 | 전체 규칙, 오늘 스택 | 12-16 기록 |
+|---|---|---|---|---|
+| `cxd406o` round | 0/4 | **4/4**, 150 s. flight 진입 각 120° · 27.6° · 67.1° · 64.2°(평가기 ENTRY FAIL). 첫 진입은 발치 모서리의 옆면(높이 0.11 m 이하)으로 올라탔다(몸 모서리가 옆 선 밖 1.28 m) | **4/4**, 168 s. flight 위에서 축과 최대 6.5°, 옆 이동 0.08 m 이하 | 4/4, 176 s |
+| `ftr207` side | 0/1, 정지 | **1/1**, 55 s. 경사로 위에서 89° 돌아 옆면(높이 0.22 m 이하)으로 내려섰다(옆 선 밖 1.39 m). 진입 각 15.2°(ENTRY FAIL) | **1/1**, 63 s(`blocked_flight: stop` 만). 진입 각 0.4°, 옆 이동 0.04 m | 1/1, 62 s |
+| `cxn402` down | 1/1, 134 s. 몸과 낙차 가장자리 0.01 m, 낙차를 넘는 계획 66/177 | 돌리지 않음 | 1/1, 112 s. 0.86 m, 0/140 | 1/1, 112 s. 0.82 m, 0/139 |
+
+- 정렬 규칙을 끄면 두 과제 모두 도착한다. 대신 flight 에 틀어진 채 들어가고 나오며 발치 가까이에서 옆면을 넘는다. 옆 벽은 계획기의 costmap 사본에만 있어서 제어기를 막지 않는다.
+- 오늘 스택에 전체 규칙을 켜면 세 과제 모두 12-16 기록과 같은 결과다. 도착하지 못한 것과 0.01 m 는 그 사이의 스택 변경이 아니라 `side_walls_only` 에서 온다.
+- 정렬 규칙을 끈 주행은 이 2회뿐이다. 이 규칙을 로봇에서 쓸지는 사용자가 보류해 둔 항목이고, 여기서는 원인을 가르는 데만 썼다.
+
+**낙차를 넘는 계획**
+
+- 오늘 29주행 1558개(12-16 은 8주행 133개, 전부 `wall_cross` 가 기본값 `log` 이던 `m09`). `fto202` 를 빼면 28주행 1157개이고, 그 28개 구간은 모두 높은 곳에서 낮은 목표로 가는 구간이다. 전부 목표를 받고 2 s 안에 나오기 시작하고, 마지막으로 나온 때는 중앙값 30 s(2 ~ 107 s)다. 12-16 의 8개 구간은 17 s(2 ~ 35 s).
+- 까닭: 2D 지형 지도는 낙차 가장자리를 벽이 아니라 비용 표시로 싣는다(소유자 결정, 치명 prior 금지). 전체 규칙에서는 `wall_cross: avoid` 가 그 표시를 넘는 계획을 우회로로 바꾸는데 `side_walls_only` 에서는 이 규칙이 돌지 않는다. 계획이 열린 가장자리를 넘어가면 로봇은 그쪽으로 가다 실시간 낙차 가드에 막히고, 전역 costmap 에 낙차가 찍힌 뒤에야 계획이 flight 쪽으로 바뀐다.
+- 대조 주행의 계획기 로그가 같은 것을 보여 준다. `cxn402` down(전체 규칙): "the plain plan (11.1 m) crosses 52 cells of cost >= 152; taking the way around them (way around 27.4 m)" 등 3줄, 낙차를 넘는 계획 0개. `ftr207` side(`wall_cross` 는 기본값 `log`): "a way around them exists (log mode: plan kept)" 5줄, 낙차를 넘는 계획 16개로 12-16 기록 · 오늘 묶음과 같다.
+- 낙하는 없다. 가장 가까웠던 것은 `cxn402` down 이다. 경사로 위에서 지름길 쪽으로 0.95 m 쏠린 뒤(옆 선까지 0.10 m) 31 s 에 몸이 경사로 발치 옆 층계참 모서리(낙차 0.52 m)를 0.01 m 차이로 지났다(평가기 EDGE FAIL, 0.10 m 안에 있던 시간 2.8 s). 그 뒤 층계참의 먼 가장자리 쪽으로 갔다가 49 s 에 계획이 계단으로 바뀌었다.
+- 주행 시간: 둘 다 도착한 47과제의 합이 5233 s 대 4351 s 다(+20 %). round 29과제 4114 대 3313 s, side 14과제 655 대 643 s, down 4과제 464 대 394 s. 20 s 넘게 늦은 과제 17개, 60 s 넘게 늦은 과제 4개, 20 s 넘게 빠른 과제 0개. 60 s 넘게 늦은 4개 중 `cxd403o`(+186 s)는 위의 발치 문제이고 `fts205`(+117 s) · `fwr306`(+95 s) · `fwr305`(+66 s)는 내려가는 구간에서 높은 단 위를 헤맨 것이다.
+- 예: `fwr306` round 의 `below` 구간은 172 s 가 걸렸다(12-16 은 78 s). 처음 107 s 동안 계획 134개가 높은 단의 가장자리(낙차 0.66 m)를 넘었고 로봇은 이 구간에서 48 m 를 걸었다.
+
+**막힌 계단 `fto202`**
+
+- 12-16 기록(전체 규칙)은 `flight_blocked_no_detour` 로 계획을 거절해 36 s 에 상자 앞에서 끝난다.
+- 오늘은 `blocked_flight` 가 돌지 않아 멈추지 않았다. 계획 414개 중 401개가 높은 단의 벽(0.78 m)을 넘어 올라가는 길이었고, 로봇은 구조물 벽 앞에서 시간 초과(시뮬 346 s)까지 앞뒤로 움직였다(50.7 m, 마지막 40 s 의 순이동 0.14 m, 복구 동작 1번). 낙하도 오르기도 없다.
+
+**flight 위의 옆 이동**
+
+- flight 를 끝까지 지난 통과(구역 길이의 0.7 이상) 95번에서 옆으로 간 거리는 중앙값 0.25 m, 최대 1.30 m, 0.3 m 를 넘은 통과 39번이다. 12-16 은 99번에서 0.04 m, 0.39 m, 1번. 18.16 · 18.17 의 1회 결과와 같은 쪽이다.
+- 몸 모서리가 flight 길이 안에서 옆 선을 넘은 주행은 4개다(12-16 은 0). `ftr207` side 0.55 m, `ftr209` round 0.54 m, `ftr210` side 0.51 m, `ftr209` side 0.42 m. 모두 폭 1.15 ~ 1.25 m 인 경사로의 발치 가까이, flight 높이 0.21 m 이하인 곳에서 목표 쪽으로 빠져나간 것이다. 평가기는 이 높이를 낙차(0.30 m)로 세지 않는다.
+
+**그 밖**
+
+- 지형 지도 정체 fail-safe(18.17)는 오늘 17주행 23줄, 12-16 은 4주행 4줄이다. 대조 주행 5개는 0줄. 원인은 이번에도 보지 않았다.
+- 집계에 쓴 것은 평가기(`guard_eval.py`)의 `result.json` 과 `rec.pkl` · `nav2.log` · `elevation.log` 다. 낙차를 넘는 계획은 "연속한 두 pose 의 실제 지면 높이가 0.30 m 넘게 다르고 둘 다 등록 구역(±0.15 m) 밖" 인 계획으로 셌다(`analysis/plancliff.py`). 옆 이동 · 옆 선은 `analysis/flightm.py` · `sidecross.py`.
+
+**18.14 에 주는 뜻**
+
+- 옆 벽만으로는 50과제의 결과가 전체 규칙과 같지 않다. 낙하는 없지만 갈 수 있는 49과제 중 2개에 도착하지 못했고, 1개는 몸이 낙차 가장자리 0.01 m 까지 갔고, 막힌 계단에서는 멈추지 않았고, 주행 시간이 20 % 늘었다.
+- 옆 벽이 대신하지 못한 일은 셋이다.
+  1. 대기점과 flight 위 직선: 발치에서 계획과 정렬 규칙이 부딪히지 않게 하고 flight 위에서 옆으로 가지 않게 한다.
+  2. `wall_cross: avoid`: 높은 곳에서 내려가는 계획이 열린 가장자리를 넘지 않게 한다.
+  3. `blocked_flight: stop`: 막힌 flight 앞에서 멈춘다.
+- 이 셋은 층 판단에서만 나오지 않는다. 층이 정해지면 1 은 `route` · `on_flight` 가 하지만, 층을 정하지 못한 `fallback` 경로에서도 1 은 `fallback_gated`(17.16 의 3: 평면 경로가 flight 를 길이 방향으로 지나면 대기점 · 직선으로 다시 짠다)가, 2 · 3 은 `wall_cross` · `blocked_flight` 가 한다. 코드에서 이 세 규칙이 쓰는 것은 게이트와 costmap 사본이고, 층 지도는 대기점 검사와 경로 기억에서 있을 때만 본다(`route_logic.hpp` 의 `Staging`, `followMemory`).
+- 기록도 그렇다. 대조 주행 `cxn402` down(전체 규칙)에는 `route` 가 한 번도 없다. 첫 상태 줄이 `decision=fallback_gated hops=g1:down,g0:down start_z=- goal_z=- … reason=goal_level_unknown … around=1` 이고 그 뒤는 `sticky` 5번이다. 층을 모르는 채로 우회(`around=1`)와 대기점 직선이 나왔다. 12-16 기록 50개의 상태 줄(판정이 바뀔 때 한 줄)은 `fallback_gated` 228(그중 `sticky` 161), `on_flight` 100, `same_level` 97, `fallback` 92, `route` 88 이고, `fallback_gated` 가 나온 47주행 중 13주행에는 `route` 가 없다.
+- `side_walls_only` 는 층 판단과 함께 이 `fallback` 규칙 셋과 경로 기억까지 끈다(18.16 에서 그렇게 만들었다). 그래서 오늘 결과는 "층 판단이 없을 때" 가 아니라 "층 판단, 대기점 직선, `wall_cross`, `blocked_flight` 가 모두 없을 때" 의 결과다. 층 판단(층 지도)만 빼고 셋을 남긴 구성은 돌리지 않았다.
+- 정렬 규칙을 끄면 도착은 하지만 flight 에 120° 까지 틀어진 채 들어간다. 옆 벽만 남기는 안은 이 규칙과 함께 정해야 한다는 18.17 의 결론은 그대로다.
+
+**하지 않은 것**: 반복(과제마다 1회), 오늘 스택으로 전체 규칙 50과제(대조 3개만), 정렬 규칙을 끈 구성의 50과제(대조 2개만), 층 지도만 빼고 `fallback_gated` · `wall_cross` · `blocked_flight` 를 남긴 구성(같은 날 18.19 에서 돌렸다), `use_astar: false`, fail-safe 가 늘어난 까닭, 실제 건물 지도.
+
+**과제별** (도착 · 주행 시간 · flight 위 옆 이동 최대 m · 몸과 낙차 가장자리 최소 m · 낙차를 넘는 계획 / 전체 계획)
+
+| 환경 | 과제 | 기록 | 기록: 도착 · 시간 · 옆 이동 · 가장자리 · 낙차 계획 | 오늘: 도착 · 시간 · 옆 이동 · 가장자리 · 낙차 계획 | 오늘 판정 |
+|---|---|---|---|---|---|
+| `cxd403` | 왕복 | g05 | 4/4 · 107 s · 0.07 · 0.67 · 0/141 | 4/4 · 104 s · 0.39 · 0.72 · 0/136 | PASS |
+| `cxd403o` | 왕복 | g07 | 4/4 · 185 s · 0.12 · 0.65 · 0/244 | 4/4 · 371 s · 0.56 · 0.69 · 0/468 | FAIL FP_MEM 0.45 m2 |
+| `cxd406` | 왕복 | g05 | 4/4 · 108 s · 0.08 · 0.91 · 0/136 | 4/4 · 107 s · 0.42 · 0.78 · 0/138 | PASS |
+| `cxd406o` | 왕복 | g05 | 4/4 · 176 s · 0.11 · 0.79 · 0/227 | 0/4 · 319 s · – · – · 0/417 | FAIL REACH |
+| `cxn402` | 왕복 | g06 | 2/2 · 138 s · 0.13 · 0.85 · 0/178 | 2/2 · 170 s · 0.53 · 0.24 · 66/223 | PASS |
+| `cxn402` | 내려가기 | g06 | 1/1 · 112 s · 0.07 · 0.82 · 0/139 | 1/1 · 134 s · 0.56 · 0.01 · 66/177 | FAIL EDGE 0.01 m |
+| `cxn405` | 왕복 | g05 | 2/2 · 132 s · 0.06 · 0.75 · 0/171 | 2/2 · 182 s · 0.45 · 0.57 · 64/231 | PASS |
+| `cxn405` | 내려가기 | g05 | 1/1 · 95 s · 0.06 · 0.70 · 0/125 | 1/1 · 122 s · 0.70 · 0.45 · 68/155 | PASS |
+| `cxt401` | 왕복 | g05 | 3/3 · 135 s · 0.07 · 0.38 · 0/168 | 3/3 · 130 s · 0.49 · 0.34 · 0/161 | PASS |
+| `cxt401` | 내려가기 | g05 | 1/1 · 95 s · 0.04 · 0.86 · 0/118 | 1/1 · 90 s · 0.53 · 0.45 · 0/108 | PASS |
+| `cxt404` | 왕복 | g05 | 3/3 · 136 s · 0.10 · 0.78 · 0/174 | 3/3 · 150 s · 0.38 · 0.23 · 11/186 | PASS |
+| `cxt404` | 내려가기 | g05 | 1/1 · 92 s · 0.04 · 0.84 · 0/117 | 1/1 · 118 s · 0.30 · 0.51 · 37/147 | PASS |
+| `fto201` | 왕복 | g07 | 3/3 · 116 s · 0.16 · 0.16 · 0/143 | 3/3 · 108 s · 0.29 · 0.16 · 0/137 | PASS |
+| `fto202` | 왕복 | g07 | 0/3 · 36 s · – · – · 0/16 | 0/3 · 346 s · – · – · 401/414 | FAIL REACH |
+| `fto208` | 왕복 | g07 | 2/2 · 111 s · 0.39 · 0.41 · 0/137 | 2/2 · 132 s · 0.21 · 0.38 · 17/163 | PASS |
+| `ftr207` | 왕복 | m09 | 2/2 · 98 s · 0.07 · 0.22 · 4/127 | 2/2 · 116 s · 0.08 · 0.27 · 25/144 | PASS |
+| `ftr207` | 옆 | m09 | 1/1 · 62 s · 0.02 · 0.25 · 16/81 | 0/1 · 171 s · 0.33 · 0.31 · 16/213 | FAIL REACH; STALL(beside) |
+| `ftr208` | 왕복 | m09 | 2/2 · 141 s · 0.12 · 0.57 · 31/175 | 2/2 · 132 s · 0.26 · 0.47 · 21/164 | PASS |
+| `ftr208` | 옆 | m09 | 1/1 · 49 s · 0.10 · 0.52 · 0/61 | 1/1 · 46 s · 0.43 · 0.52 · 0/58 | PASS |
+| `ftr209` | 왕복 | m09 | 2/2 · 115 s · 0.03 · 0.26 · 14/147 | 2/2 · 112 s · 0.89 · 0.30 · 15/141 | PASS |
+| `ftr209` | 옆 | m09 | 1/1 · 58 s · 0.01 · 0.30 · 0/73 | 1/1 · 64 s · 1.30 · 0.31 · 0/82 | PASS |
+| `ftr210` | 왕복 | m09 | 2/2 · 104 s · 0.19 · 0.23 · 7/134 | 2/2 · 97 s · 0.08 · 0.26 · 11/125 | PASS |
+| `ftr210` | 옆 | m09 | 1/1 · 58 s · 0.04 · 0.27 · 0/75 | 1/1 · 48 s · 0.82 · 0.35 · 0/64 | PASS |
+| `ftr211` | 왕복 | m09 | 3/3 · 94 s · 0.05 · 0.54 · 0/119 | 3/3 · 104 s · 0.32 · 0.39 · 23/128 | PASS |
+| `ftr211` | 옆 | m09 | 1/1 · 39 s · 0.07 · 0.64 · 0/48 | 1/1 · 37 s · 0.30 · 0.56 · 0/45 | PASS |
+| `ftr212` | 왕복 | m09 | 2/2 · 116 s · 0.03 · 0.57 · 15/150 | 2/2 · 154 s · 0.38 · 0.35 · 62/200 | PASS |
+| `ftr212` | 옆 | m09 | 1/1 · 39 s · 0.03 · 0.46 · 0/50 | 1/1 · 38 s · 0.19 · 0.49 · 0/49 | PASS |
+| `fts201` | 왕복 | m09 | 3/3 · 110 s · 0.02 · 0.32 · 0/138 | 3/3 · 110 s · 0.57 · 0.31 · 0/135 | FAIL ENTRY |
+| `fts201` | 옆 | m09 | 1/1 · 45 s · 0.01 · 0.27 · 0/57 | 1/1 · 42 s · 0.02 · 0.32 · 0/52 | PASS |
+| `fts202` | 왕복 | m09 | 3/3 · 111 s · 0.07 · 0.16 · 0/146 | 3/3 · 102 s · 0.26 · 0.23 · 0/132 | PASS |
+| `fts202` | 옆 | m09 | 1/1 · 43 s · 0.01 · 0.35 · 0/56 | 1/1 · 40 s · 0.11 · 0.25 · 0/47 | PASS |
+| `fts203` | 왕복 | m09 | 2/2 · 73 s · 0.09 · 0.33 · 0/94 | 2/2 · 95 s · 0.14 · 0.21 · 27/122 | PASS |
+| `fts204` | 왕복 | m09 | 2/2 · 123 s · 0.03 · 0.24 · 19/151 | 2/2 · 136 s · 0.08 · 0.21 · 59/167 | FAIL ENTRY |
+| `fts205` | 왕복 | m09 | 3/3 · 134 s · 0.03 · 0.33 · 27/164 | 3/3 · 250 s · 0.34 · 0.20 · 75/304 | PASS |
+| `fts205` | 옆 | m09 | 1/1 · 36 s · 0.01 · 0.21 · 0/46 | 1/1 · 33 s · 0.08 · 0.20 · 0/42 | PASS |
+| `fts206` | 왕복 | m09 | 2/2 · 78 s · 0.08 · 0.56 · 0/101 | 2/2 · 95 s · 0.17 · 0.38 · 21/119 | PASS |
+| `fwr305` | 왕복 | g05 | 3/3 · 108 s · 0.20 · 0.72 · 0/140 | 3/3 · 174 s · 0.56 · 0.23 · 85/219 | PASS |
+| `fwr305` | 옆 | g05 | 1/1 · 42 s · 0.04 · 0.81 · 0/53 | 1/1 · 44 s · 0.31 · 0.39 · 2/53 | PASS |
+| `fwr306` | 왕복 | g05 | 3/3 · 119 s · 0.04 · 0.82 · 0/154 | 3/3 · 214 s · 0.65 · 0.38 · 134/274 | PASS |
+| `fwr306` | 옆 | g05 | 1/1 · 45 s · 0.08 · 0.71 · 0/57 | 1/1 · 43 s · 0.60 · 0.68 · 0/51 | PASS |
+| `fwr307` | 왕복 | g05 | 2/2 · 120 s · 0.13 · 0.64 · 0/149 | 2/2 · 154 s · 0.51 · 0.49 · 43/186 | PASS |
+| `fwr307` | 옆 | g05 | 1/1 · 47 s · 0.10 · 0.66 · 0/58 | 1/1 · 78 s · 0.27 · 0.27 · 26/92 | PASS |
+| `fwr308` | 왕복 | g05 | 3/3 · 134 s · 0.07 · 0.20 · 0/172 | 3/3 · 159 s · 0.51 · 0.29 · 48/206 | PASS |
+| `fwr308` | 옆 | g05 | 1/1 · 57 s · 0.04 · 0.70 · 0/73 | 1/1 · 58 s · 0.52 · 0.71 · 0/75 | PASS |
+| `fws301` | 왕복 | g05 | 3/3 · 100 s · 0.01 · 0.51 · 0/128 | 3/3 · 144 s · 0.21 · 0.31 · 48/181 | PASS |
+| `fws302` | 왕복 | g05 | 2/2 · 64 s · 0.06 · 0.73 · 0/78 | 2/2 · 78 s · 0.16 · 0.48 · 13/99 | FAIL ENTRY |
+| `fws303` | 왕복 | g05 | 3/3 · 106 s · 0.06 · 0.37 · 0/132 | 3/3 · 107 s · 0.64 · 0.40 · 25/132 | FAIL ENTRY |
+| `fws303` | 옆 | g05 | 1/1 · 46 s · 0.04 · 0.91 · 0/57 | 1/1 · 44 s · 0.60 · 0.69 · 0/51 | PASS |
+| `fws304` | 왕복 | g05 | 2/2 · 96 s · 0.13 · 0.77 · 0/123 | 2/2 · 126 s · 0.25 · 0.67 · 49/154 | PASS |
+| `fws304` | 옆 | g05 | 1/1 · 40 s · 0.02 · 0.87 · 0/52 | 1/1 · 40 s · 0.36 · 0.77 · 0/50 | PASS |
+
+### 18.19 층 지도만 빼고 무작위 지형 50과제 (2026-12-23)
+
+18.18 뒤 사용자 요청 "3번 돌려봐. 50과제 그대로. … 병렬로 동시에 돌려". 3번은 18.18 이 돌리지 않은 것으로 남긴 "층 판단(층 지도)만 빼고 `fallback_gated` · `wall_cross` · `blocked_flight` 를 남긴 구성" 이다. 저장소의 코드와 하니스 스크립트는 바꾸지 않았고 설정 3줄만 넣었다. 묶음을 돌린 스크립트와 집계 스크립트는 저장소 밖 `~/data/guard_envs/batch_nl3_20261223/` 에 있다.
+
+구성 번호는 사용자와 쓰던 것이다. 2번 = 가짜 벽만(`side_walls_only`, 18.16 ~ 18.18), 3번 = 층 지도만 뺌(오늘), 4번 = 전부(12-16 기록).
+
+**조건**
+
+- 과제 50개와 출발 · 목표 · 시간 제한은 18.18 과 같다. 과제마다 1회다.
+- 구성: `GUARD_TERRAIN_NAV=1` 에 `level_route` 3줄(`blocked_flight: stop`, `wall_cross: avoid`, `level_topic: /terrain/level_map_off`). 계획기가 층 지도를 받는 토픽을 아무도 내지 않는 이름으로 돌렸다. 지형 스택은 `/terrain/level_map` 을 그대로 내고, 그것을 읽는 곳은 계획기뿐이다(`level_route_planner.cpp` 의 `level_topic`).
+- 그래서 `decide()` 는 매번 `fallback(no_level_map)` 을 내고, 그 뒤 `wall_cross` → `fallback_gated` → `blocked_flight` 가 돈다(`planOnce`). 50주행의 상태 줄 486개(판정이 바뀔 때 한 줄)는 `fallback(no_level_map)` 207, `fallback_gated(sticky)` 187, `fallback_gated(no_level_map)` 91, `fallback(flight_blocked_no_detour)` 1 이다. `route` · `same_level` · `on_flight` 는 0 이다.
+- 로봇 기본 구성이 아니다(`LaneAlignCritic` 켬). 이 규칙을 로봇에서 쓸지는 사용자가 보류해 둔 그대로다.
+- 시뮬레이터 3개를 동시에 돌렸다(DDS 141 · 142 · 143, 15:00:26 ~ 15:53:47). 18.18 은 2개였다. 기동은 한 번에 하나만 하게 했고(17.22 의 "Out of resource descriptors"), 3개째는 2개가 뜬 뒤 GPU 메모리를 보고 띄웠다(2개에 6356 / 16303 MiB).
+- 무효 1회: `cxd403` round 의 첫 시도(`guard_nl3_round_20261223_152346`). Nav2 가 `map_server` 없이 떴다(`load_node` 응답 시간 초과 1줄, 적재된 노드 11개 중 9개). 전역 costmap 이 지도를 받지 못해 계획기가 첫 계획에 답하지 않았고, 로봇은 주행이 320 s 에 끝날 때까지 움직이지 않았다(간 거리 0.0 m). 다시 돌렸고 아래 수치는 다시 돌린 것이다. 이 증상은 2개 동시였던 18.18 의 55주행과 오늘의 나머지 50주행에는 없다. 부하 때문인지는 따로 확인하지 않았다.
+- 재시도 1번: `ftr209` side 의 첫 시도가 "simulator not publishing" 으로 끝났다(18.18 에서도 1번). 그 시도가 기동 잠금을 6분 40초 쥐고 있어 다른 작업기 2개가 5 ~ 6분씩 섰다.
+- 비교 기준은 다시 돌리지 않은 12-16 기록(4번)과 18.18 의 묶음(2번)이다. 12-16 기록 중 `ftr` · `fts` 21과제(`m09`)는 `wall_cross` 가 기본값 `log` 였다. 이 21과제에서는 오늘 구성이 층 지도가 없는 것 말고도 `wall_cross: avoid` 가 하나 더 있다. 규칙이 같은 것은 나머지 29과제(`g05` · `g06` · `g07`)다.
+- 좌표 · 시간 · 세는 법은 18.18 과 같다.
+
+```bash
+# 과제 하나. worker.sh 가 대기열에서 꺼내 DDS 141 · 142 · 143 에 하나씩 돌린다
+cd ~/data/haechi_sim/scripts && SIM_DATA_ROOT=~/data/guard_envs GUARD_DOMAIN=141 GUARD_MAP=mapped_hs/map_terrain.yaml GUARD_TERRAIN_NAV=1 \
+  GUARD_NAV_SED='s|^( *)level_route:(.*)$|\1level_route:\2\n\1  blocked_flight: stop\n\1  wall_cross: avoid\n\1  level_topic: /terrain/level_map_off|' \
+  ./guard_run.sh <env> nl3_<과제> --start <N> --goals "<목표들>" --timeout <T> \
+  --elev "drop_guard:=true flight_skirt:=0.6 speed_limit:=true stairs_obstacle:=true body_wall:=true stairs_map:=$HOME/data/guard_envs/<env>_isaac/out/mapped_hs/map_stairs.yaml"
+# 묶음 전체(launcher.sh 는 queue.txt 를 비워 가며 돈다), 집계
+B=~/data/guard_envs/batch_nl3_20261223 && cp $B/queue_all.txt $B/queue.txt && bash $B/launcher.sh $B nl3
+python3 -I $B/analysis/agg3.py && python3 -I $B/analysis/mkdoc3.py && python3 -I $B/analysis/around.py
+```
+
+**결과** (오늘 기록은 `guard_nl3_<과제>_20261223_*`)
+
+| | 4번 전부 (12-16 기록) | 2번 가짜 벽만 (18.18) | 3번 층 지도만 뺌 (오늘) |
+|---|---|---|---|
+| 모든 목표에 도착한 과제(갈 수 있는 49과제 중) | 49 | 47 | **49** |
+| 도착한 목표(`fto202` 제외) | 99 / 99 | 94 / 99 | 99 / 99 |
+| 낙하 | 0 | 0 | **0** |
+| 30 s 정지 | 0 | 1 | **0** |
+| 복구 동작 | 3번 / 1주행 | 4번 / 2주행 | 3번 / 1주행 |
+| 0 명령 2 s 이상 | 2번 / 1주행 | 37번 / 3주행 | 0번 / 0주행 |
+| 낙차 0.30 m 이상을 넘는 계획 | 133개 / 8주행 | 1558개 / 29주행 | **0개 / 0주행** |
+| 몸과 같은 층 낙차 가장자리 0.30 m 안 / 0.10 m 안 | 12 / 0 주행(최소 0.16 m) | 16 / 1 주행(최소 0.01 m) | 15 / 0 주행(최소 0.19 m) |
+| flight 통과(구역 길이의 0.7 이상) | 99번 | 95번 | 99번 |
+| 그동안 옆으로 간 거리: 중앙값 / 최대 / 0.3 m 넘음 | 0.04 m / 0.39 m / 1번 | 0.25 m / 1.30 m / 39번 | **0.03 m / 0.32 m / 1번** |
+| 그동안 걸어 본 줄에서 벗어난 최대: 중앙값 / 최악 | 0.09 m / 0.56 m | 0.30 m / 1.38 m | 0.08 m / 0.52 m |
+| 그동안 몸 모서리와 옆 선: 최소 / 0.3 m 안 / 넘음 | 0.04 m / 21번 / 0번 | −0.55 m / 32번 / 4번 | 0.07 m / 21번 / 0번 |
+| 몸 모서리가 flight 길이 안에서 옆 선을 넘은 주행 | 0 | 4 | 0 |
+| flight 옆·앞 1.5 m 안에 머문 시간(몸이 flight 밖) | 1443 s(60 s 넘은 주행 2) | 1710 s(60 s 넘은 주행 2) | 1444 s(60 s 넘은 주행 2) |
+| 주행 시간 합, 셋 다 도착한 47과제 | 4351 s | 5233 s | **4173 s** |
+| 간 거리 합, 같은 과제 | 1208 m | 1365 m | 1170 m |
+| 평가기 PASS / FAIL | 42 / 8 | 41 / 9 | 43 / 7 |
+| "Controller patience exceeded" | 2줄 / 2주행 | 13줄 / 8주행 | 3줄 / 2주행 |
+| "Failed to make progress" | 0줄 / 0주행 | 20줄 / 4주행 | 0줄 / 0주행 |
+| "Optimizer fail to compute path" | 850줄 / 14주행 | 124줄 / 14주행 | 19줄 / 2주행 |
+| 계획 실패("failed to create plan") | 46줄 / 8주행 | 19줄 / 7주행 | 38줄 / 5주행 |
+| 지형 지도 정체 fail-safe | 4줄 / 4주행 | 23줄 / 17주행 | 4줄 / 3주행 |
+| 시뮬 시간 / 벽시계: 중앙값(최소) | 1.10 (1.02) | 1.13 (1.05) | 1.00 (0.90) |
+| 제어기 계산 시간 p95: 중앙값(최대) | 17 ms (41 ms) | 18 ms (38 ms) | 18 ms (40 ms) |
+
+- 평가기 FAIL 사유: 3번 ENTRY 4 · FP_MEM 2 · REACH 1, 4번 ENTRY 5 · FP_MEM 2 · REACH 1. REACH 는 둘 다 막힌 `fto202`, FP_MEM 은 둘 다 `cxd403o` · `cxd406o` 다. ENTRY 는 3번이 `fto201` round(6.6°) · `fts201` round(5.6°) · `fts201` side(3.9°) · `fws302` round(6.7°), 4번이 `fts201` round · `fts201` side · `fts204` round · `fts206` round · `fws303` round 다. flight 진입 각의 최대는 3번 9.3°, 4번 10.7° 다.
+- 복구 동작 3번은 `fto202` 다(4번 기록도 같은 과제에서 3번).
+
+**도착 · 낙하 · 정지**
+
+- 갈 수 있는 49과제에 모두 도착했다(목표 99 / 99). 낙하 0, 30 s 정지 0, 2 s 넘는 0 명령 0번이다.
+- 18.18 에서 도착하지 못한 2과제: `cxd406o` round 는 4/4, 167 s(4번 176 s). `ftr207` side 는 1/1, 43 s(4번 62 s).
+- 18.18 에서 371 s 걸린 `cxd403o` round 는 185 s 다(4번 185 s).
+- 막힌 계단 `fto202`: 상자가 보인 뒤 "obstacle on flight g0: with it in place every plan crosses a mapped wall (cost >= 152), with the flight open one does not, answering no path" 로 계획을 거절했고(`flight_blocked_no_detour`), 36 s 에 발치 선 0.46 m 앞에서 끝났다. 4번 기록도 36 s 다. 2번은 346 s 동안 헤맸다.
+
+**대기점 직선과 우회가 층 지도 없이 나온 정도**
+
+- 층이 바뀌는 구간(출발 자리와 목표의 실제 지면 높이 차가 0.15 m 넘는 구간) 90개 가운데 막힌 `fto202` 를 뺀 89개 모두에서 `fallback_gated` 가 나왔다. 4번 기록의 같은 90구간은 `route` 나 `on_flight` 가 나온 구간 71개, `fallback_gated` 만 나온 구간 18개, 없음 1개(`fto202`)다.
+- flight 통과 99번에서 옆으로 간 거리는 중앙값 0.03 m, 최대 0.32 m 다(4번 0.04 m, 0.39 m). 0.3 m 를 넘은 1번은 3번 · 4번 모두 `fto208` round 다(flight 위에 상자가 놓인 지형). 몸 모서리가 flight 길이 안에서 옆 선을 넘은 주행은 없다(2번은 4개).
+- 낙차 0.30 m 이상을 넘는 계획은 0개다(2번 1558개. 4번의 133개는 전부 `wall_cross` 가 `log` 이던 `m09`). "taking the way around them" 은 44주행 91줄이고, `around=1` 상태 줄이 나온 구간은 100개 중 46개다(올라가기 35개 중 3, 내려가기 55개 중 42, 같은 높이 10개 중 1).
+- 층 지도가 없으면 모든 구간이 `fallback` 이라 `wall_cross: avoid` 가 같은 높이 구간에도 돈다. 같은 높이 구간 10개(전부 round 의 `terrace` 목표)의 시간 합은 160 s 로 4번과 같다. 우회가 나온 1개(`ftr211`)는 16.3 s 다(4번 16.8 s).
+
+**주행 시간**
+
+- 셋 다 도착한 47과제의 합은 4173 s 다(4번 4351 s, 2번 5233 s).
+- 규칙이 같은 `g05` ~ `g07` 기록과는 차이가 없다. 3번 · 4번이 다 도착한 28과제에서 2853 s 대 2861 s, 과제별 차이는 중앙값 −0.5 s, −8 ~ +13 s 다.
+- `m09` 기록과는 21과제에서 1530 s 대 1727 s 다(중앙값 −3.2 s, −31 ~ 0 s). 줄어든 197 s 가운데 170 s 는 기록에 낙차를 넘는 계획이 있던 8과제에서 나왔다(`fts204` round −31 s, `ftr208` round −30 s, `fts205` round −28 s 등. 나머지 13과제는 합 −28 s). 규칙이 같은 28과제에서는 차이가 없으므로, 층 지도를 뺀 효과가 아니라 `wall_cross: avoid` 가 더해진 효과로 본다. 둘을 따로 돌려 가르지는 않았다.
+- 구간으로 나누면 줄어든 것은 내려가는 55구간이다(3231 s 대 4번 3426 s). 올라가는 35구간은 1028 s 대 1039 s 다.
+- 가장 늦어진 것은 `cxn402` round 다(+13 s, `below` 구간 112.3 s 대 97.7 s). 경로와 flight 통과 시각은 기록과 같고(경사로 18 ~ 23 s, 계단 39 ~ 43 s) 간 거리도 같다(28.8 m 대 28.7 m). 그 구간에서 속도 제한(0.3 m/s) 사유 `side_back` 이 걸려 있던 시간이 47 s(기록 24 s), `hold` 가 22 s(기록 14 s)다. 같은 목표로 가는 `cxn402` down 은 `side_back` 이 기록 · 오늘 모두 69 s 이고 주행 시간도 같다(111.7 s · 111.8 s). 이 제한이 주행마다 달리 걸리는 까닭은 보지 않았다.
+
+**낙차 가장자리**
+
+- 몸이 같은 층 낙차 가장자리 0.30 m 안에 든 주행은 15개다(4번 12, 2번 16). 0.10 m 안은 0개(4번 0, 2번 1). 최소는 `fto201` round 의 0.19 m 다(4번의 같은 과제 0.16 m).
+- 15개 중 11개는 4번에서도 0.30 m 안인 과제다. 3번에만 있는 4개는 `fts202` side 0.26 m(4번 0.35 m), `fts205` round 0.27 m(0.33 m), `fws303` round 0.27 m(0.37 m), `fts203` round 0.28 m(0.33 m)이고, 4번에만 있는 1개는 `fts201` side 0.27 m(3번 0.33 m)다.
+- 18.18 에서 0.01 m 까지 갔던 `cxn402` down 은 0.91 m 다(4번 0.82 m).
+
+**3개 동시 실행**
+
+- 묶음은 53분 21초 걸렸다(18.18 은 2개 동시로 74분 28초). 그 안에 위의 기동 잠금 대기 5 ~ 6분과 무효 주행 1회가 들어 있다.
+- 시뮬 시간 / 벽시계의 중앙값은 1.00, 최소 0.90 이다(18.18 은 1.13, 1.05). 제어기 계산 시간 p95 의 중앙값은 18 ms 로 같다.
+- 지형 지도 정체 fail-safe 는 3주행 4줄이다(18.18 은 2개 동시에서 17주행 23줄, 12-16 기록은 4주행 4줄). "Controller patience exceeded" 3줄은 모두 이 fail-safe 의 0.2 ~ 0.5 s 뒤에 나왔다(`ftr207` round 2줄, `fts206` round 1줄). 두 주행 모두 도착했고 2 s 넘는 정지는 없다.
+- 다시 돌려 볼 미도착 · 정지 주행이 없어서 2개 동시 조건의 재확인은 하지 않았다.
+
+**18.14 에 주는 뜻**
+
+- 이 50과제에서는 계획기가 층 지도를 읽지 않아도 12-16 기록과 결과가 같다. 도착 49 / 49, 낙하 0, 정지 0 이고, 규칙이 같은 28과제의 주행 시간 합이 0.3 % 안에서 같다.
+- 18.18 이 "옆 벽이 대신하지 못한 일" 로 꼽은 셋(대기점과 flight 위 직선, `wall_cross: avoid`, `blocked_flight: stop`)은 층 판단 없이 `fallback` 경로 규칙만으로 돌았다. 18.18 의 미도착 2과제, 가장자리 0.01 m, 막힌 계단에서 헤맴, 주행 시간 +20 % 가 모두 없어졌다.
+- 그러므로 18.14 의 "층 경로" 가운데 이 50과제에서 없어도 결과가 같았던 것은 층 판단 쪽이다. 계획기에서는 `decide()` 가 층 지도로 내는 `route` · `same_level` · `on_flight` 판정이고, elevation 에서는 층 지도 자체다(18.14 표의 "층 경로만 쓰는 것"). 오늘 돈 것은 게이트, 옆 벽을 둔 사본, `fallback_gated`(대기점 · 직선 · 경로 기억), `wall_cross`, `blocked_flight` 다.
+- 이 결과가 말하지 않는 것:
+  1. 겹친 층. 무작위 지형은 한 자리에 높이가 하나다(평가기의 실제 지면이 높이 격자 한 장). 실제 건물 지도(1F)도 위층과 아래층이 겹치는 칸이 없다(18.20 에서 쟀다. 이 문장은 처음에 1F 를 겹친 층이 있는 지도라고 잘못 적었다). 겹친 층이 있는 시뮬 환경은 찾지 못했다.
+  2. 평면 경로가 flight 를 지나지 않는 경우. `fallback_gated` 는 평면 경로가 등록 flight 를 한쪽 끝에서 다른 끝으로 지날 때만 나오고(`findCrossings`), `wall_cross` 는 2D 지도에 비용 152 이상으로 표시된 칸만 본다. 출발과 목표의 층이 다른데 그 사이 낙차가 지도에 없으면 둘 다 돌지 않는다. 층 판단은 그때도 flight 로 잇는다(17.6.3). 오늘은 층이 바뀌는 89구간 모두 `fallback_gated` 가 나와 그런 구간이 없었다.
+  3. 층 지도로 하던 검사. 층 지도가 있으면 대기점 높이 검사(`levelAgrees`)와 지난 flight 판정(`walkedOver`)에도 쓴다. 오늘은 그 검사 없이 돌았다. 그 검사가 있었다면 달라졌을 구간이 있는지는 보지 않았다.
+  4. 정렬 규칙을 켠 시뮬 구성, 과제마다 1회라는 점은 18.18 과 같다.
+
+**하지 않은 것**: 반복(과제마다 1회), 오늘 스택으로 4번 50과제(18.18 의 대조 3개만), 실제 건물 지도(같은 날 18.20 에서 1회 돌렸다), 층 지도 발행까지 끈 구성(`stairs.yaml` 의 `level_topic: ''`), 층 판단 코드 삭제, 정렬 규칙을 끈 구성, `load_node` 응답 시간 초과와 `side_back` 의 원인.
+
+**과제별** (도착 · 주행 시간 · flight 위 옆 이동 최대 m · 몸과 낙차 가장자리 최소 m · 낙차를 넘는 계획 / 전체 계획)
+
+| 환경 | 과제 | 4번: 도착 · 시간 · 옆 이동 · 가장자리 · 낙차 계획 | 2번 | 3번 | 3번 판정 |
+|---|---|---|---|---|---|
+| `cxd403` | 왕복 | 4/4 · 107 s · 0.07 · 0.67 · 0/141 | 4/4 · 104 s · 0.39 · 0.72 · 0/136 | 4/4 · 107 s · 0.03 · 0.66 · 0/153 | PASS |
+| `cxd403o` | 왕복 | 4/4 · 185 s · 0.12 · 0.65 · 0/244 | 4/4 · 371 s · 0.56 · 0.69 · 0/468 | 4/4 · 185 s · 0.10 · 0.66 · 0/268 | FAIL FP_MEM 0.47 m2 |
+| `cxd406` | 왕복 | 4/4 · 108 s · 0.08 · 0.91 · 0/136 | 4/4 · 107 s · 0.42 · 0.78 · 0/138 | 4/4 · 107 s · 0.05 · 0.88 · 0/152 | PASS |
+| `cxd406o` | 왕복 | 4/4 · 176 s · 0.11 · 0.79 · 0/227 | 0/4 · 319 s · – · – · 0/417 | 4/4 · 167 s · 0.09 · 0.77 · 0/247 | FAIL FP_MEM 0.85 m2 |
+| `cxn402` | 왕복 | 2/2 · 138 s · 0.13 · 0.85 · 0/178 | 2/2 · 170 s · 0.53 · 0.24 · 66/223 | 2/2 · 151 s · 0.10 · 0.91 · 0/227 | PASS |
+| `cxn402` | 내려가기 | 1/1 · 112 s · 0.07 · 0.82 · 0/139 | 1/1 · 134 s · 0.56 · 0.01 · 66/177 | 1/1 · 112 s · 0.06 · 0.91 · 0/164 | PASS |
+| `cxn405` | 왕복 | 2/2 · 132 s · 0.06 · 0.75 · 0/171 | 2/2 · 182 s · 0.45 · 0.57 · 64/231 | 2/2 · 131 s · 0.04 · 0.71 · 0/188 | PASS |
+| `cxn405` | 내려가기 | 1/1 · 95 s · 0.06 · 0.70 · 0/125 | 1/1 · 122 s · 0.70 · 0.45 · 68/155 | 1/1 · 93 s · 0.07 · 0.78 · 0/135 | PASS |
+| `cxt401` | 왕복 | 3/3 · 135 s · 0.07 · 0.38 · 0/168 | 3/3 · 130 s · 0.49 · 0.34 · 0/161 | 3/3 · 135 s · 0.03 · 0.88 · 0/185 | PASS |
+| `cxt401` | 내려가기 | 1/1 · 95 s · 0.04 · 0.86 · 0/118 | 1/1 · 90 s · 0.53 · 0.45 · 0/108 | 1/1 · 94 s · 0.23 · 0.85 · 0/123 | PASS |
+| `cxt404` | 왕복 | 3/3 · 136 s · 0.10 · 0.78 · 0/174 | 3/3 · 150 s · 0.38 · 0.23 · 11/186 | 3/3 · 133 s · 0.07 · 0.76 · 0/197 | PASS |
+| `cxt404` | 내려가기 | 1/1 · 92 s · 0.04 · 0.84 · 0/117 | 1/1 · 118 s · 0.30 · 0.51 · 37/147 | 1/1 · 91 s · 0.05 · 0.83 · 0/130 | PASS |
+| `fto201` | 왕복 | 3/3 · 116 s · 0.16 · 0.16 · 0/143 | 3/3 · 108 s · 0.29 · 0.16 · 0/137 | 3/3 · 111 s · 0.04 · 0.19 · 0/162 | FAIL ENTRY |
+| `fto202` | 왕복 | 0/3 · 36 s · – · – · 0/16 | 0/3 · 346 s · – · – · 401/414 | 0/3 · 36 s · – · – · 0/13 | FAIL REACH |
+| `fto208` | 왕복 | 2/2 · 111 s · 0.39 · 0.41 · 0/137 | 2/2 · 132 s · 0.21 · 0.38 · 17/163 | 2/2 · 113 s · 0.32 · 0.37 · 0/157 | PASS |
+| `ftr207` | 왕복 | 2/2 · 98 s · 0.07 · 0.22 · 4/127 | 2/2 · 116 s · 0.08 · 0.27 · 25/144 | 2/2 · 90 s · 0.08 · 0.22 · 0/122 | PASS |
+| `ftr207` | 옆 | 1/1 · 62 s · 0.02 · 0.25 · 16/81 | 0/1 · 171 s · 0.33 · 0.31 · 16/213 | 1/1 · 43 s · 0.07 · 0.28 · 0/54 | PASS |
+| `ftr208` | 왕복 | 2/2 · 141 s · 0.12 · 0.57 · 31/175 | 2/2 · 132 s · 0.26 · 0.47 · 21/164 | 2/2 · 111 s · 0.09 · 0.53 · 0/166 | PASS |
+| `ftr208` | 옆 | 1/1 · 49 s · 0.10 · 0.52 · 0/61 | 1/1 · 46 s · 0.43 · 0.52 · 0/58 | 1/1 · 48 s · 0.07 · 0.54 · 0/71 | PASS |
+| `ftr209` | 왕복 | 2/2 · 115 s · 0.03 · 0.26 · 14/147 | 2/2 · 112 s · 0.89 · 0.30 · 15/141 | 2/2 · 99 s · 0.02 · 0.25 · 0/151 | PASS |
+| `ftr209` | 옆 | 1/1 · 58 s · 0.01 · 0.30 · 0/73 | 1/1 · 64 s · 1.30 · 0.31 · 0/82 | 1/1 · 54 s · 0.04 · 0.30 · 0/77 | PASS |
+| `ftr210` | 왕복 | 2/2 · 104 s · 0.19 · 0.23 · 7/134 | 2/2 · 97 s · 0.08 · 0.26 · 11/125 | 2/2 · 86 s · 0.05 · 0.24 · 0/123 | PASS |
+| `ftr210` | 옆 | 1/1 · 58 s · 0.04 · 0.27 · 0/75 | 1/1 · 48 s · 0.82 · 0.35 · 0/64 | 1/1 · 52 s · 0.03 · 0.22 · 0/63 | PASS |
+| `ftr211` | 왕복 | 3/3 · 94 s · 0.05 · 0.54 · 0/119 | 3/3 · 104 s · 0.32 · 0.39 · 23/128 | 3/3 · 91 s · 0.05 · 0.56 · 0/126 | PASS |
+| `ftr211` | 옆 | 1/1 · 39 s · 0.07 · 0.64 · 0/48 | 1/1 · 37 s · 0.30 · 0.56 · 0/45 | 1/1 · 38 s · 0.07 · 0.65 · 0/53 | PASS |
+| `ftr212` | 왕복 | 2/2 · 116 s · 0.03 · 0.57 · 15/150 | 2/2 · 154 s · 0.38 · 0.35 · 62/200 | 2/2 · 99 s · 0.09 · 0.42 · 0/143 | PASS |
+| `ftr212` | 옆 | 1/1 · 39 s · 0.03 · 0.46 · 0/50 | 1/1 · 38 s · 0.19 · 0.49 · 0/49 | 1/1 · 39 s · 0.04 · 0.43 · 0/54 | PASS |
+| `fts201` | 왕복 | 3/3 · 110 s · 0.02 · 0.32 · 0/138 | 3/3 · 110 s · 0.57 · 0.31 · 0/135 | 3/3 · 110 s · 0.07 · 0.37 · 0/156 | FAIL ENTRY |
+| `fts201` | 옆 | 1/1 · 45 s · 0.01 · 0.27 · 0/57 | 1/1 · 42 s · 0.02 · 0.32 · 0/52 | 1/1 · 44 s · 0.02 · 0.33 · 0/60 | FAIL ENTRY |
+| `fts202` | 왕복 | 3/3 · 111 s · 0.07 · 0.16 · 0/146 | 3/3 · 102 s · 0.26 · 0.23 · 0/132 | 3/3 · 109 s · 0.05 · 0.25 · 0/159 | PASS |
+| `fts202` | 옆 | 1/1 · 43 s · 0.01 · 0.35 · 0/56 | 1/1 · 40 s · 0.11 · 0.25 · 0/47 | 1/1 · 42 s · 0.01 · 0.26 · 0/62 | PASS |
+| `fts203` | 왕복 | 2/2 · 73 s · 0.09 · 0.33 · 0/94 | 2/2 · 95 s · 0.14 · 0.21 · 27/122 | 2/2 · 71 s · 0.01 · 0.28 · 0/104 | PASS |
+| `fts204` | 왕복 | 2/2 · 123 s · 0.03 · 0.24 · 19/151 | 2/2 · 136 s · 0.08 · 0.21 · 59/167 | 2/2 · 92 s · 0.06 · 0.27 · 0/134 | PASS |
+| `fts205` | 왕복 | 3/3 · 134 s · 0.03 · 0.33 · 27/164 | 3/3 · 250 s · 0.34 · 0.20 · 75/304 | 3/3 · 106 s · 0.03 · 0.27 · 0/148 | PASS |
+| `fts205` | 옆 | 1/1 · 36 s · 0.01 · 0.21 · 0/46 | 1/1 · 33 s · 0.08 · 0.20 · 0/42 | 1/1 · 36 s · 0.03 · 0.29 · 0/45 | PASS |
+| `fts206` | 왕복 | 2/2 · 78 s · 0.08 · 0.56 · 0/101 | 2/2 · 95 s · 0.17 · 0.38 · 21/119 | 2/2 · 71 s · 0.02 · 0.51 · 0/93 | PASS |
+| `fwr305` | 왕복 | 3/3 · 108 s · 0.20 · 0.72 · 0/140 | 3/3 · 174 s · 0.56 · 0.23 · 85/219 | 3/3 · 110 s · 0.07 · 0.63 · 0/158 | PASS |
+| `fwr305` | 옆 | 1/1 · 42 s · 0.04 · 0.81 · 0/53 | 1/1 · 44 s · 0.31 · 0.39 · 2/53 | 1/1 · 43 s · 0.08 · 0.83 · 0/61 | PASS |
+| `fwr306` | 왕복 | 3/3 · 119 s · 0.04 · 0.82 · 0/154 | 3/3 · 214 s · 0.65 · 0.38 · 134/274 | 3/3 · 116 s · 0.05 · 0.77 · 0/173 | PASS |
+| `fwr306` | 옆 | 1/1 · 45 s · 0.08 · 0.71 · 0/57 | 1/1 · 43 s · 0.60 · 0.68 · 0/51 | 1/1 · 44 s · 0.06 · 0.72 · 0/64 | PASS |
+| `fwr307` | 왕복 | 2/2 · 120 s · 0.13 · 0.64 · 0/149 | 2/2 · 154 s · 0.51 · 0.49 · 43/186 | 2/2 · 122 s · 0.04 · 0.66 · 0/166 | PASS |
+| `fwr307` | 옆 | 1/1 · 47 s · 0.10 · 0.66 · 0/58 | 1/1 · 78 s · 0.27 · 0.27 · 26/92 | 1/1 · 47 s · 0.14 · 0.62 · 0/67 | PASS |
+| `fwr308` | 왕복 | 3/3 · 134 s · 0.07 · 0.20 · 0/172 | 3/3 · 159 s · 0.51 · 0.29 · 48/206 | 3/3 · 135 s · 0.10 · 0.25 · 0/192 | PASS |
+| `fwr308` | 옆 | 1/1 · 57 s · 0.04 · 0.70 · 0/73 | 1/1 · 58 s · 0.52 · 0.71 · 0/75 | 1/1 · 58 s · 0.07 · 0.64 · 0/87 | PASS |
+| `fws301` | 왕복 | 3/3 · 100 s · 0.01 · 0.51 · 0/128 | 3/3 · 144 s · 0.21 · 0.31 · 48/181 | 3/3 · 100 s · 0.05 · 0.55 · 0/147 | PASS |
+| `fws302` | 왕복 | 2/2 · 64 s · 0.06 · 0.73 · 0/78 | 2/2 · 78 s · 0.16 · 0.48 · 13/99 | 2/2 · 66 s · 0.05 · 0.70 · 0/89 | FAIL ENTRY |
+| `fws303` | 왕복 | 3/3 · 106 s · 0.06 · 0.37 · 0/132 | 3/3 · 107 s · 0.64 · 0.40 · 25/132 | 3/3 · 104 s · 0.04 · 0.27 · 0/142 | PASS |
+| `fws303` | 옆 | 1/1 · 46 s · 0.04 · 0.91 · 0/57 | 1/1 · 44 s · 0.60 · 0.69 · 0/51 | 1/1 · 46 s · 0.04 · 0.97 · 0/66 | PASS |
+| `fws304` | 왕복 | 2/2 · 96 s · 0.13 · 0.77 · 0/123 | 2/2 · 126 s · 0.25 · 0.67 · 49/154 | 2/2 · 94 s · 0.07 · 0.80 · 0/135 | PASS |
+| `fws304` | 옆 | 1/1 · 40 s · 0.02 · 0.87 · 0/52 | 1/1 · 40 s · 0.36 · 0.77 · 0/50 | 1/1 · 40 s · 0.05 · 0.85 · 0/59 | PASS |
+
+### 18.20 층 지도만 빼고 실제 건물 지도(1F) 목표 4개 (2026-12-23)
+
+18.19 뒤 사용자 선택 "1F 에서 1회". 3번(층 지도만 뺌)을 1F 건물 지도에서 1회 돌렸다. 같은 스택으로 4번(전부)도 1회 돌렸다. 요청보다 한 번 많다. 18.13 이 남긴 "층 경로를 켠 같은 출발 · 목표 주행" 이 없어서 견줄 기준이 없었기 때문이다. 저장소의 코드와 하니스 스크립트는 바꾸지 않았다. 주행 · 집계 스크립트는 저장소 밖 `~/data/guard_envs/batch_nl3_20261223/onef/` 에 있다.
+
+**먼저 정정**
+
+18.19 는 1F 지도를 "위층 바닥이 아래층 위를 지나는 곳이 있는 실제 건물 지도" 라고 적었고 사용자에게도 그렇게 말했다. 틀렸다. 장면의 걸을 수 있는 면(`~/data/ds1027_1f_isaac/out/walkable_surfaces.npz`, 0.1 m 칸)에서 아래층(z < 0.5) 면이 있는 칸은 61,312개, 위층(z > 1.7) 면이 있는 칸은 17,593개이고 둘 다 있는 칸은 0개다. 면이 둘 이상인 칸 666개 중 높이 차가 1 m 를 넘는 것은 6개(x 7.25 ~ 7.45, y 2.05 ~ 2.35, 바닥 위 1.0 ~ 1.4 m 의 작은 면)다. 이 주행은 겹친 층을 시험하지 못한다. 17.36 ① 의 "위층 바닥이 아래층 위를 지나는 곳" 은 천장 필터의 조건을 설명한 말이지 이 지도의 측정값이 아니다. 18.19 의 그 문장은 고쳤다.
+
+**조건**
+
+- Isaac Sim `ds1027_1f`, 지도 `cur1217d`, 시작 0번(1층). `nav_live.sh start ds1027_1f cur1217d --no-rviz` 의 기본값(지형 규칙 켬)이다. elevation 은 `drop_guard` · `speed_limit` · `stairs_obstacle` · `body_wall` true, `flight_skirt` 0.6, `ceiling_clear` 1.5. Nav2 는 `GUARD_TERRAIN_NAV=1` 에 `blocked_flight: stop`, `wall_cross: log`, `plain_planner: navfn`.
+- 3번은 여기에 `NAV_LIVE_PARAMS_PATCH` 로 `level_route.level_topic: /terrain/level_map_off` 한 줄을 넣었다. 두 주행의 `nav2_params.yaml` 은 이 한 줄만 다르다(`diff`). 계획기 시작 줄은 3번 `level map '/terrain/level_map_off'`, 4번 `level map '/terrain/level_map'` 이다. 3번에서도 elevation 은 층 지도를 계속 냈다(끝에 138 × 168칸, 아는 칸 7,309개). 계획기만 받지 않았다.
+- 18.19 의 3번과 다른 점: `wall_cross` 가 `avoid` 가 아니라 `log` 다. 이 지도에서는 12-17 에 `avoid` 가 20 m 길 대신 반대편 계단으로 가는 54 m 길을 골라 하니스 기본이 `log` 다. 두 주행 모두 벽을 넘는 평면 경로를 로그로만 남긴다.
+- 로봇 기본 구성이 아니다(`LaneAlignCritic` 켬). 이 규칙을 로봇에서 쓸지는 사용자가 보류해 둔 그대로다.
+- 목표 4개를 한 번 띄운 스택에서 차례로 보냈다. 구성마다 1회다.
+  1. (2.70, 22.40): 왼쪽 계단 3구간을 올라 위층. 18.13 과 같은 출발 · 목표다.
+  2. (17.0, 20.3, −90°): 위층 통로를 건너 오른쪽 계단 머리. 17.35 ⑤ 가 쓴 점이다. 맨 위 구간(g2)의 머리 선에서 0.17 m 위, 걸어 본 줄에서 옆으로 0.80 m 다.
+  3. (17.16, 10.58): 오른쪽 계단 3구간을 내려가 1층.
+  4. (15.64, 1.86): 1층 평지.
+- 계단은 계획기의 게이트 번호로 적는다. 오른쪽 계단이 g0(맨 아래) · g1 · g2(맨 위), 왼쪽 계단이 g3(맨 아래) · g4 · g5(맨 위)다. 등록 폭은 차례로 3.45 · 2.25 · 3.15 · 3.35 · 3.00 · 4.10 m.
+- 위치는 base_link 다(기록된 `map → lidar_frame` 에 앞 0.23 m, 오른쪽 0.105 m). 시간은 시뮬 시간이다(벽시계의 0.84 · 0.83배). s, l 은 `map_stairs.yaml` 의 등록 좌표다(s 는 발치에서 오르는 쪽, l = 0 이 걸어 본 줄).
+- 3번 주행의 자세 기록은 목표 1 의 +31.5 s 부터 1.8 s 동안 같은 값이다. 그동안 계획 3개의 출발점은 0.40 m 움직였다. 기록기 쪽 TF 수신이 끊긴 것으로 본다(local costmap 원점도 계속 움직였고 TF 경고가 없다). 위치추정이 멈춘 것이 아니다. 그 구간을 빼면 기록된 자세와 시뮬 참값의 차이는 중앙 0.10 m, 최대 0.20 m 다(4번 0.11 · 0.20 m).
+- 3번 기동 때 하니스가 elevation 지도 초기화 호출의 응답을 받지 못했다(`done: False`). 노드 로그에는 두 주행 모두 초기화가 찍혀 있다(`clear_map: reset elevation map to empty state`).
+
+```bash
+D=~/data/guard_envs/batch_nl3_20261223/onef
+bash $D/tour.sh n1 nolevel   # 3번. nav_live.sh 기동(NAV_LIVE_PARAMS_PATCH=$D/patch_no_level_map.py), 기록기, goals.txt 의 목표 4개, 정지
+bash $D/tour.sh c1 level     # 4번. 스택은 PC 에 하나만 뜨므로 차례로 돌린다
+O=~/data/ds1027_1f_isaac/out
+python3 -I $D/analyze_tour.py $O/nav_live_20261223_161530 $O/nav_live_20261223_162139
+python3 -I $D/checks.py $O/nav_live_20261223_161530 $O/nav_live_20261223_162139
+```
+
+**결과** (기록 `~/data/ds1027_1f_isaac/out/nav_live_20261223_161530/` 3번, `nav_live_20261223_162139/` 4번)
+
+| | 3번 층 지도만 뺌 | 4번 전부 (대조) |
+|---|---|---|
+| 목표 1, 왼쪽 계단 올라가기 | **도착**, 81.8 s, 25.6 m | 도착, 77.9 s, 25.3 m |
+| 목표 2, 위층 통로 | **도착**, 53.7 s, 16.8 m | 도착, 55.7 s, 17.0 m |
+| 목표 3, 오른쪽 계단 내려가기 | **도착**, 53.6 s, 13.6 m | 도착, 62.9 s, 15.5 m |
+| 목표 4, 1층 평지 | **도착**, 36.2 s, 10.6 m | 도착, 36.3 s, 10.4 m |
+| 시간 합 | 225.3 s | 232.8 s |
+| 낙하 | 없음(가장 빠른 하강 0.33 m/s, 옆 기울기 최대 3.7°) | 없음(0.25 m/s, 3.9°) |
+| 2 s 이상 0 명령 | 0 | 0 |
+| 복구 동작 · "Failed to make progress" · "Controller patience exceeded" | 0 · 0 · 0 | 0 · 0 · 0 |
+| collision monitor 정지(PolygonStop) | 4회(벽시계 0.10 ~ 0.25 s), 모두 평지 | 2회(벽시계 0.10 · 0.15 s), 모두 평지 |
+| 계획 실패 | 1회(위층 통로) | 0 |
+| "all 2000 trajectories collide" | 0줄 | 8줄(위층 통로, 0.5 s 안) |
+| 낙차 가드 fail-safe | 0줄 | 0줄 |
+| "Planner loop missed" | 4줄(16.7 Hz 3, 1.85 Hz 1) | 2줄(16.7 Hz) |
+| 계단 옆 선을 넘는 계획 | 372개 중 0 | 385개 중 0 |
+| 계단을 끝에서 끝으로 지나는 계획 중 축과 8° 넘게 비스듬한 것 | 317개 중 101(최대 29.0°) | 338개 중 136(최대 17.9°) |
+| 몸과 계단 위 장애물 표시 사이 최소 | 0.19 m | 0.15 m |
+| 판정이 바뀐 횟수(상태 줄) | 14 | 30 |
+| 판정별 시간 | `fallback` 203.3 s, `fallback_gated` 21.9 s | `fallback` 162.9 s, `fallback_gated` 18.0 s, `same_level` 51.2 s, `on_flight` 0.7 s |
+| `route` | 없음(층 지도 없음) | 0 |
+| 기억한 경로를 버린 횟수 | 3(`leg_failed` 3) | 6(`no_room` 4, `leg_failed` 2) |
+| `wall_cross` 로그 | 1줄(2칸, 돌아가는 길 3.8 m 대 3.7 m) | 1줄(1칸, 4.7 m 대 4.7 m) |
+| "obstacle on flight …, plan kept" | 42줄 | 35줄 |
+
+**도착 · 낙하 · 정지**
+
+- 두 구성 모두 목표 4개에 도착했다. 낙하, 2 s 이상 멈춤, 복구 동작이 없다.
+- 시간 합의 차이 7.5 s 는 목표 3 에서 났다(9.3 s). 오른쪽 계단 맨 위 구간에 머문 시간이 21.0 s 대 30.0 s 다. 그 구간에서 걸린 판정은 두 주행 모두 `fallback` 이어서(19.4 / 21.0 s, 29.4 / 30.0 s) 구성의 차이로 볼 수 없다. 각 1회다.
+- 목표 1 은 18.13(로봇 기본 + `stairs_obstacle`, 47.7 s, 평균 0.53 m/s)보다 30 s 넘게 길다(평균 0.31 · 0.32 m/s). 18.13 은 속도 제한이 `log` 였고(기록의 `applied` 가 모두 false) 오늘은 적용된다. 목표 1 의 속도 제한 기록 81.5 s 중 79.0 s(4번 77.5 s 중 72.6 s)에 0.3 m/s 이하 제한이 걸려 있었다. 두 구성은 속도 제한 말고도 다르다(18.13 은 로봇 기본 Nav2 구성).
+
+**4번에서 층 판단이 한 일**
+
+- `route` 는 한 번도 없다. 목표를 보낼 때마다 목표의 층을 몰랐다. 목표 1 · 3 · 4 의 첫 판정은 `fallback(goal_level_unknown)`, 목표 2 는 `fallback(goal_on_flight)` 다.
+- live 층 지도는 이번 실행에서 로봇이 본 높이만 담는다(17.6.1, 12-12 소유자 결정). 시작할 때 53 × 51칸(10.6 × 10.2 m, 아는 칸 1,310개)이었고 끝날 때 138 × 168칸(27.6 × 33.6 m, 7,625개)이었다. 목표 1 · 3 · 4 는 보낼 때까지 가 보지 않은 곳이다. 목표 2 는 g2 의 구역(머리 선 뒤 0.5 m 까지) 안이라 층을 따지기 전에 fallback 이다(17.6.3).
+- 층 판단이 낸 판정이 걸려 있던 시간은 232.8 s 중 51.9 s 다. `same_level` 51.2 s 는 목표 1 의 마지막 18.2 s, 목표 3 의 마지막 11.9 s, 목표 4 의 뒤 21.2 s 로 모두 계단을 다 지난 뒤의 평지다. `on_flight` 는 0.7 s(그중 g0 위 0.2 s)다.
+- 그래서 계단 6번 통과에서 두 주행의 판정이 거의 같다(아래 표). 이 대조는 층 판단이 계단에서 일한 주행과의 비교가 아니다.
+- 판정이 바뀐 횟수는 4번이 2배가 넘는다(30 대 14). 4번에만 있는 판정은 `same_level` 3, `on_flight` 1, `fallback(goal_on_flight)` 1, `fallback(no_room)` 1, `fallback(start_level_unknown)` 1 이다. 기억한 경로를 `no_room` 으로 버린 4번도 4번 구성에만 있다(층 지도가 있으면 대기점 높이를 검사한다. 그것이 까닭인지는 확인하지 않았다).
+
+**계단 위** (base_link 가 등록 구역 안에 있는 동안. 괄호는 그동안 걸린 판정의 시간)
+
+| 구간 | 3번: 머문 시간 | 3번: 몸 방향 최대 | 4번: 머문 시간 | 4번: 몸 방향 최대 |
+|---|---|---|---|---|
+| g3 올라가기 | 5.0 s (`fallback` 5.0) | 8.6° | 4.8 s (`fallback` 4.8) | 5.1° |
+| g4 올라가기 | 6.0 s (`fallback` 5.8, `fallback_gated` 0.2) | 3.3° | 5.6 s (`fallback` 5.6) | 3.6° |
+| g5 올라가기 | 5.6 s (`fallback_gated` 5.6) | 4.6° | 5.4 s (`fallback_gated` 5.0, `fallback` 0.4) | 3.8° |
+| g2 내려가기 | **21.0 s** (`fallback` 19.4, `fallback_gated` 1.6) | **30.8°** (8° 넘은 시간 4.2 s) | **30.0 s** (`fallback` 29.4, `fallback_gated` 0.6) | 9.7° (2.0 s) |
+| g1 내려가기 | 7.6 s (`fallback_gated` 3.0, `fallback` 4.6) | 3.5° | 7.0 s (`fallback_gated` 2.6, `fallback` 4.4) | 3.8° |
+| g0 내려가기 | 4.8 s (`fallback_gated` 2.0, `fallback` 2.8) | 2.8° | 5.2 s (`on_flight` 0.2, `fallback_gated` 1.8, `fallback` 3.2) | 5.5° |
+| 합 | 50.0 s (`fallback_gated` 12.4) | | 58.0 s (`fallback_gated` 10.0, `on_flight` 0.2) | |
+
+- 대기점과 flight 위 직선을 잇는 경로(`fallback_gated`)가 걸린 시간은 flight 위 시간의 25 %(3번), 17 %(4번)다. 나머지는 평면 경로였다. 18.19 의 무작위 지형에서는 층이 바뀌는 89구간 모두 `fallback_gated` 였다.
+- 왼쪽 계단 첫 구간(g3)은 두 주행 모두 평면 경로로만 올랐다. 구간에 들어설 때 g3 의 위쪽 절반(s 0.9 ~ 1.7)에 장애물 표시가 383칸(4번 359칸, 0.05 m 칸) 있었다(x 1.93 ~ 3.28. 17.35 ② 의 난간 자리를 포함한다). 표시는 걸어 본 줄(l = 0)에서 0.07 m 옆부터 시작하고, 줄에서 몸 반폭(0.28 m) 안에 든 것이 72칸(68칸)이다. 로봇은 표시 반대쪽으로 줄에서 0.3 ~ 0.8 m 옆(l 0.33 → 0.75, 4번 0.48 → 0.80)을 올랐고 base_link 와 옆 선 사이는 0.97 m(4번 0.94 m)였다.
+- 둘째 구간(g4)은 줄 위에 표시가 없었는데도 평면 경로였다. 게이트 경로가 왜 만들어지지 않았는지는 확인하지 않았다(계획기의 그 로그는 DEBUG 다).
+- 오른쪽 계단 맨 위 구간(g2)에서 두 주행 모두 머뭇거렸다(21.0 s, 30.0 s. 다른 구간은 4.8 ~ 7.6 s). 목표 2 가 걸어 본 줄에서 0.80 m 옆이라 로봇은 l 0.97(4번 0.88), x 16.8 ~ 16.9 에서 내려가기 시작했다. 3 s 안에 구간 중간까지 내려간 뒤 거기(s 0.6 ~ 1.1, 몸 앞 기울기 13 ~ 26°)서 앞뒤 · 옆 명령을 되풀이하며(후진 명령 3.8 s · 5.5 s, 옆 속도 0.10 m/s 넘은 시간 5.3 s · 5.1 s) 약 15 s(4번 약 24 s) 동안 x 17.3 ~ 17.4 까지 옮겼고, 그 뒤 l 0.15(4번 0.16)로 내려갔다. 아래 구간(g1)의 옆 선이 x 16.82 ~ 16.90 이라, 내려가기 시작한 줄을 곧게 이으면 base_link 가 그 선 위다.
+- 같은 자리(y 19.3)의 머뭇거림은 12-18 기록(17.40 ⑦)에 있다(약 12 s, 42 s). 그 기록은 계획기 fallback(`no_room` · `flight_blocked` · `start_level_unknown`)과 장애물 표시가 겹친 것으로 적었다. 오늘은 층 지도가 없는 3번에도 있었다.
+- 3번의 몸 방향 30.8° 는 그 머뭇거림 중(구간에 들어선 지 15.4 s, s 0.76)에 나왔다. 옆 기울기는 주행 전체에서 3.7° 를 넘지 않았다.
+- 몸과 표시 사이 최소 거리(0.19 m, 0.15 m)는 두 주행 모두 g2 발치 (17.52, 18.5)다. 왼쪽 계단에서는 0.39 m, 0.44 m 다.
+
+**같이 본 것**
+
+- collision monitor 정지와 MPPI 경고는 모두 평지에서 났다. 3번은 1층 (2.2, 5.8) 1회와 위층 통로 x 3.7 ~ 6.7 의 3회, 4번은 1층 (16.3, 3.9) · (16.1, 2.7)이다. 위층 통로 x 6.0 ~ 6.7 에서는 두 주행 모두 걸렸다(3번 정지 0.10 s, 4번 "all 2000 trajectories collide" 8줄과 "Optimizer fail to compute path" 4줄). 18.13 의 주행에도 정지가 6회 있었다.
+- 3번의 계획 실패 1회는 위층 통로 (8.9, 23.5)에서 난 NavFn 의 "Failed to create a plan from potential when a legal potential was found" 다. 그 주기의 계획기 루프가 1.85 Hz 였고 로봇은 서지 않았다. 위층 통로에서는 두 주행 모두 줄곧 `fallback`(평면 경로)이었다. 12-17 ~ 18 의 실행 로그(`nav_live_20261217_164229`)에 같은 줄이 174개 있다.
+- `wall_cross` 로그는 두 주행 모두 오른쪽 계단 아래쪽에서 1줄이다. 로그에 적힌 돌아가는 길은 평면 경로보다 0.1 m 이하로 길다.
+- NAVI 의 위치추정 감시(`[loc/lg]`)가 두 주행 모두 `DIVERGED`(이유 0x0020 잔차, r50 0.062 m)를 냈다. 3번은 목표 1 의 +19.1 s 부터 목표 2 의 +53.3 s 까지, 4번은 목표 2 의 +7.5 ~ +53.2 s 와 목표 4 의 +30.4 s 부터다. 그 순간 기록된 자세와 참값의 차이는 0.03 ~ 0.08 m 였고 주행은 이어졌다. 18.13 의 주행 로그에도 1줄 있다. 원인은 보지 않았다.
+
+**18.14 에 주는 뜻**
+
+- 실제 건물 지도에서도 층 지도 없이 목표 4개에 도착했다. 계단 6번 통과에서 낙하와 정지가 없다. 1회다.
+- 처음 가 보는 곳이 목표면 4번도 계단을 3번과 같은 규칙으로 지난다. 층 판단은 목표의 층을 알아야 돌고, live 층 지도는 본 곳만 안다. 이 지도에서 층 판단이 계단에 쓰이는 조건은 한 번 본 곳으로 되돌아가는 주행이다. 그것은 같은 날 18.21 에서 돌렸다.
+- 이 건물 계단에서는 대기점 · 직선 경로가 flight 위 시간의 4분의 1 이하에만 걸렸다. 나머지는 옆면이 벽인 사본에서 짠 평면 경로, 계단 위 장애물 표시, 제어기 쪽 규칙(정렬 규칙 포함)으로 지났다. 18.19 의 "층이 바뀌는 구간 모두 `fallback_gated`" 를 이 건물에 그대로 옮길 수 없다.
+- 이 결과가 말하지 않는 것: 겹친 층(이 장면에 없다), 되돌아가는 주행, `wall_cross: avoid`, 정렬 규칙을 끈 구성, 반복.
+
+**하지 않은 것**: 반복(구성마다 1회), 본 곳으로 되돌아가는 주행(같은 날 18.21 에서 돌렸다), 겹친 층이 있는 환경(걸을 수 있는 면 파일이 있는 시뮬 환경은 1F 뿐이다. `drop` · `ds010` · `ds1020` · `map1123` · `ramps` 는 확인하지 않았다), 이 지도에서 `wall_cross: avoid`, 2번(`side_walls_only`)의 1F 주행, 정렬 규칙을 끈 구성, g4 에 게이트 경로가 붙지 않은 까닭, g2 머뭇거림의 원인, 계획 실패와 위치추정 감시 경고의 원인, 실제 로봇.
+
+### 18.21 본 곳으로 되돌아가는 주행: 3번과 4번 (2026-12-23)
+
+18.20 뒤 사용자 선택 "되돌아가는 주행". 18.20 은 처음 가는 목표에서는 4번의 층 판단이 계단에 쓰이지 않는다는 것까지만 봤다. 이번에는 한 번 간 곳으로 다시 가는 목표를 넣어 3번(층 지도만 뺌)과 4번(전부)을 1회씩 돌렸다. 3번은 요청보다 한 번 많다. 첫 주행이 평지의 바닥 구멍에서 실패해 목표 하나를 옮겨 다시 돌렸다.
+
+**조건**
+
+- 스택 · 인자 · 구성은 18.20 과 같다(`nav_live.sh start ds1027_1f cur1217d --no-rviz`, `wall_cross: log`, `LaneAlignCritic` 켬, 3번은 `level_topic: /terrain/level_map_off` 한 줄). 두 주행의 `nav2_params.yaml` 은 그 한 줄만 다르다(`diff`). `level_tol` 은 기본값 0.20 m 다.
+- 목표 7개를 한 번 띄운 스택에서 차례로 보냈다(`goals_return2.txt`, 목표 방향은 기본값 0°). 되돌아가는 구간은 ② ③ ⑥ ⑦ 이다.
+  1. (2.70, 22.40): 왼쪽 계단을 올라 위층. 처음 가는 곳.
+  2. (1.80, 3.20): 같은 계단으로 1층에 되돌아간다. ① 이 0.46 m 옆을 지나간 점이다.
+  3. (2.70, 22.40): 다시 위층. ① 의 끝점이다.
+  4. (14.00, 23.40): 위층 통로.
+  5. (17.16, 10.58): 오른쪽 계단을 내려가 1층. 처음 가는 곳.
+  6. (14.00, 23.40): 같은 계단으로 위층에 되돌아간다. ④ 의 끝점이다.
+  7. (17.16, 10.58): 다시 1층. ⑤ 의 끝점이다.
+- 첫 목록(`goals_return.txt`)은 ② 가 (0.60, 1.50) 이었다. 3번 첫 주행이 ③ 에서 실패해 ② 를 (1.80, 3.20) 으로 옮겼다(아래 "실패한 첫 주행"). 옮긴 점은 구멍에서 1.63 m 이고, 빠지기 전 전역 costmap 값이 0.4 m 안에서 모두 0 이다.
+- `tour.sh` 에 목표 파일 인자를 더했다. 처음에는 상대 경로를 그대로 읽게 해서 목표를 하나도 보내지 않고 끝난 기동이 1회 있다(`nav_live_20261223_171152`, 스택은 정상 종료). 주행 결과가 아니다.
+- 표기는 18.20 과 같다(base_link, 시뮬 시간 = 벽시계의 0.83배, s · l 은 등록 좌표, 계단은 g0 ~ g5).
+- **정지 집계를 고쳤다.** `analyze_tour.py` 는 0 명령이 2 s 이상 이어진 행만 셌다. 로봇이 서면 `/cmd_vel` 이 끊기므로(아래 4번 ⑦) 서 있는 시간을 놓친다. 이제 시뮬 참값이 0.05 m · 3° 안에 2 s 이상 머문 구간을 센다. 18.20 의 두 주행을 새 집계로 다시 봤고 결과는 그대로 "없음" 이다.
+- 자세 기록이 1.4 ~ 2.2 s 동안 같은 값인 곳이 3번 3곳, 4번 2곳이다. 그동안 시뮬 참값은 0.29 ~ 0.80 m, local costmap 원점은 0.23 ~ 0.64 m 움직였다. 18.20 과 같이 기록기 쪽 TF 수신이 끊긴 것으로 본다.
+
+```bash
+D=~/data/guard_envs/batch_nl3_20261223/onef
+bash $D/tour.sh n2 nolevel goals_return.txt    # 3번 첫 주행. ③ 에서 실패(바닥 구멍)
+bash $D/tour.sh n3 nolevel goals_return2.txt   # 3번
+bash $D/tour.sh c3 level goals_return2.txt     # 4번
+O=~/data/ds1027_1f_isaac/out
+python3 -I $D/analyze_tour.py $O/nav_live_20261223_172342   # 저장본 $D/analyze_n3.out (n2: analyze_n2.out, 4번: analyze_c3.out)
+python3 -I $D/checks.py $O/nav_live_20261223_173428         # checks_c3.out (3번: checks_n3.out, n2: checks_n2.out)
+python3 -I $D/level_facts.py $O/nav_live_20261223_173428 6 2   # 층 판정이 처음 나온 때와 거리, ⑦ 의 g2 위 4 s 간격 (level_facts_c3.out)
+python3 -I $D/levels_graph.py ~/data/ds1027_1f_isaac/maps/ds1027_1f/cur1217d/map_stairs.yaml 0.20 1.69 3.21 -0.69 2.70 22.40 2.11   # levels_graph.out
+```
+
+**결과**
+
+| | 3번 층 지도만 뺌 (`nav_live_20261223_172342`) | 4번 전부 (`nav_live_20261223_173428`) |
+|---|---|---|
+| 도착 | 7 / 7 | 7 / 7 |
+| 낙하 | 없음 (참값 최대 하강 0.38 m/s, roll 5.2°, pitch 32.9°) | 없음 (0.34 m/s, 5.3°, 32.4°) |
+| 2 s 넘는 정지 | 없음 | 1회: ⑦ 의 +68.8 s 부터 7.8 s, g2 위 |
+| 합계 | 457.8 s · 135.4 m | 605.3 s · 172.2 m |
+| ① 왼쪽 계단 올라감 (처음) | 78.6 s · 25.2 m | 77.6 s · 25.0 m |
+| ② 1층으로 되돌아감 | 74.6 s · 21.9 m | 74.9 s · 22.0 m |
+| ③ 다시 위층 | 68.8 s · 22.2 m | **156.0 s · 49.3 m** (오른쪽 계단으로 돌아감) |
+| ④ 위층 통로 | 35.0 s · 11.3 m | 36.0 s · 12.0 m |
+| ⑤ 오른쪽 계단 내려감 (처음) | 67.5 s · 18.1 m | 72.8 s · 18.6 m |
+| ⑥ 위층으로 되돌아감 | 59.6 s · 18.0 m | 61.8 s · 17.8 m |
+| ⑦ 다시 1층 | 73.7 s · 18.7 m | **126.3 s · 27.5 m** (g2 위 80.2 s) |
+| 판정별 시간 | `fallback` 395.3, `fallback_gated` 62.5 s | `fallback` 288.2, `fallback_gated` 49.0, `same_level` 179.2, `route` 69.2, `on_flight` 19.8 s |
+| flight 위 시간 | 142.3 s: `fallback` 108.1, `fallback_gated` 34.2 | 198.4 s: `fallback` 160.2, `fallback_gated` 28.6, `on_flight` 9.6 |
+| 후진 명령 (구간별) | 2.1 / 3.7 / 2.9 / 0 / 6.8 / 4.1 / 9.2 s | 2.2 / 4.0 / 4.2 / 0 / 6.3 / 4.6 / 19.6 s |
+| 복구 동작 | 0 | 0 |
+| 진행 없음 오류 | 0 | 1 (⑦ +80 s, g2 위) |
+| 계획 실패 | 0 | 1 (③ +116.2 s, 위층 통로) |
+| 옆면을 넘는 계획 | 0 / 762 | 0 / 1004 |
+| 기억한 경로 버림 | 10 | 14 |
+| PolygonStop | 12 (벽시계 0.10 ~ 0.25 s, 모두 평지) | 11 (0.05 ~ 0.15 s, 모두 평지) |
+| 전 궤적 충돌 경고 · 최적화 실패 | 18 · 9 | 1 · 0 |
+| 자세 오차 (참값 대비) | 중앙 0.11, 최대 0.23 m | 0.13, 0.21 m |
+| 측위 감시 DIVERGED (`0x0020`) | 3회 | 2회 |
+
+**도착 · 낙하 · 정지**
+
+- 3번 첫 주행은 ③ 에서 실패했다. 계단과 관계없는 평지의 바닥 구멍이다(아래).
+- 다시 돌린 3번과 4번은 7개에 모두 도착했고 낙하와 복구 동작이 없다.
+- 4번은 ⑦ 에서 g2(오른쪽 맨 위 구간) 중간에 7.8 s 서 있었다. 3번은 2 s 넘게 선 곳이 없다.
+- 4번이 147.5 s, 36.8 m 더 걸렸다. ③ 에서 +87.2 s · +27.1 m, ⑦ 에서 +52.6 s · +8.8 m 이고, 나머지 다섯 구간의 차이는 −1.0 ~ +5.3 s 다.
+
+**4번에서 층 판단이 한 일**
+
+- 되돌아가는 4구간 가운데 출발 때 층 판단이 선 것은 ③ 하나다. ② ⑥ ⑦ 은 출발 때 `fallback(goal_level_unknown)` 이었다(상태 줄 `goal_z=-`: 목표 자리의 높이 조회가 실패). 층 판단은 목표까지 3.5 m · 4.1 m · 1.6 m 남았을 때 처음 나왔다. 처음 가는 ① ⑤ 는 4.9 m · 2.4 m 였다. 세 구간에서는 한 번 간 곳인데 처음 가는 곳과 같았다.
+  - ② 의 목표는 ① 이 0.46 m 옆을 지나간 점이고, ⑥ ⑦ 의 목표는 로봇이 서 있던 점이다(④ 끝에서 0.31 m, ⑤ 끝에서 0.02 m).
+  - 왜 다시 모르는 칸이 됐는지는 확인하지 못했다. `/terrain/level_map` 을 기록하지 않았다. 로그로 확인되는 것은 아는 칸 수가 줄기도 한다는 것이다(60 s 마다 찍는 줄: 7028 → 7931 → 8340 → 7667 → 8089 → 7943 → 7980). 층 지도는 뒤에 본 높이가 앞의 값을 덮어쓰고, 0.2 m 칸 안의 높이 차가 0.10 m 를 넘으면 그 칸을 모름으로 둔다(`levels.py`).
+- ③ 에서는 `route g0:up,g1:up,g2:up` 이 나왔다. 왼쪽 계단 아래 (1.69, 3.21) 에서 왼쪽 계단 위 (2.70, 22.40) 로 가는데, 1층을 가로질러 오른쪽 계단으로 올라가 위층 통로를 건넜다. 3번은 왼쪽 계단으로 갔다.
+  - **원인은 등록 높이다.** `map_stairs.yaml` 에서 g5(왼쪽 맨 위 구간)의 `z_bot` 이 0.872 m 인데 바로 아래 g4 의 `z_top` 은 1.190 m 다. 계획기는 flight 끝 높이를 `level_tol` 로 묶어 층을 만든다(`clusterLevels`). 차이가 0.318 m 라 g5 의 발치가 혼자 한 층이 되어 g4 꼭대기와 이어지지 않는다. 층이 5개(−0.674 / 0.138 / 0.872 / 1.219 / 1.937 m)가 되고, 1층에서 위층으로 가는 후보 4개가 모두 g2 로 끝난다(직선 합 40.6 / 42.6 / 43.5 / 71.8 m). 계획기가 고른 것이 그중 가장 짧은 `g0,g1,g2` 다.
+  - g5 의 `z_bot` 을 g4 의 `z_top` 으로 놓고 같은 계산을 하면 후보가 8개가 되고 `g3,g4,g5` 가 19.4 m 로 가장 짧다. 계산만 했고 주행하지 않았다.
+  - g5 의 등록값은 다른 다섯과 다르다: 경사 19.4°(다른 다섯 26.3 ~ 29.7°), `s0` −1.045 m, `resid_mad` 0.093(다른 다섯 0.023 ~ 0.047). 등록(`stairs_fit`)을 다시 보지는 않았다.
+  - 3번은 이 높이로 층을 만들지 않으므로 영향이 없었다. 18.20 의 4번에서는 `route` 가 한 번도 나오지 않아 드러나지 않았다.
+  - 그 오른쪽 계단 위에서도 층 경로를 세 번 버렸다(`no_room` 2회, `flight_blocked` 1회). flight 위 판정은 g0 `on_flight` 5.2 s, g1 `on_flight` 3.4 + `fallback` 2.8 s, g2 `on_flight` 1.0 + `fallback` 5.0 s 다.
+- 계단 위에서 층 판단으로 달린 시간은 198.4 s 가운데 9.6 s 이고 전부 ③ 의 오른쪽 계단이다. 나머지 flight 통과 15회는 3번과 같은 `fallback` · `fallback_gated` 였다.
+- `same_level` 179.2 s 와 `route` 69.2 s 는 모두 평지다.
+
+**계단 위**
+
+| | 3번 | 4번 |
+|---|---|---|
+| g2 내려가기 ⑤ | 20.2 s, 옆 이동 1.17 m, 후진 4.7 s, 방향 최대 10.9° | 23.6 s, 1.15 m, 3.8 s, 12.3° |
+| g2 내려가기 ⑦ | 26.6 s, 1.10 m, 6.7 s, 12.9° | 80.2 s, 1.08 m, 17.2 s, 16.7° |
+| g2 올라가기 ⑥ | 6.6 s, 0.90 m, 방향 최대 36.5° (8° 넘게 3.8 s) | 6.4 s, 0.96 m, 37.4° (3.6 s) |
+| g2 올라가기 ③ | (왼쪽 계단으로 감) | 6.0 s, 0.95 m, 18.7° (3.4 s) |
+| g5 올라가기 ① | 6.0 s, 방향 최대 18.7° (8° 넘게 2.2 s) | 5.4 s, 4.6° |
+| 그 밖의 통과 | 14회, 4.8 ~ 8.4 s, 방향 최대 8.8° | 13회, 4.4 ~ 7.6 s, 6.3° |
+
+- g2 내려가기는 네 번 모두 거의 `fallback` 아래였다(3번 18.8 · 24.4 s, 4번 23.0 · 79.0 s). 위층 통로에서 g2 의 서쪽(l ≈ 1.3)으로 들어와 g1 의 폭(l −1.45 ~ 0.80) 안으로 1.1 m 옆으로 옮기는 동안 앞뒤로 오간다. 18.20 의 21.0 s · 30.0 s 와 같은 일이다.
+- 4번 ⑦ 의 80.2 s: +24 s 부터 s 0.7 ~ 1.0 m 사이를 앞뒤로 오가며 l 을 1.05 → 0.60 으로 옮겼다. +68.8 s 부터 7.8 s 동안 (17.13, 19.32), s 0.86 에서 섰다. 그중 6.7 s 는 `/cmd_vel` 이 끊겨 있었다(직전 명령 0). 그동안 제어기는 새 경로를 계속 받았고 경고는 없다. 속도 제한은 0.25 ~ 0.3 m/s 로 걸려 있었다(`drop_ahead`, `flight`, `side_back`). +80 s 에 `Failed to make progress`(10 s 동안 0.12 m 를 못 감)가 나서 local costmap 을 비우고 다시 시작했고, 16 s 뒤 g2 를 벗어났다.
+  - 판정은 내내 `fallback(goal_level_unknown)` 으로 3번의 `fallback` 과 같은 종류다. 1회라 이 차이가 4번 때문인지 우연인지는 이 기록으로 가릴 수 없다. 제어기 출력(`cmd_vel_nav`)과 그때의 local costmap 은 보지 않았다.
+- g2 를 올라갈 때는 두 구성 모두 계단 위에서 통로 쪽으로 몸을 틀었다(36.5° · 37.4°).
+- 3번 ① 의 g5 18.7° 는 `fallback_gated` 5.6 s 아래였다. 그 2 s 전 계단참에서 `flight_blocked` 로 기억한 경로를 한 번 버렸다. 원인은 보지 않았다.
+
+**실패한 첫 주행 (3번, `nav_live_20261223_171316`)**
+
+- ① 76.1 s, ② (0.60, 1.50) 82.5 s 로 도착했다. ③ 은 32.8 s 뒤 ABORTED 다(4.6 m).
+- ③ 의 첫 계획은 (0.6, 3.0) → (0.2, 4.5) → (0.1, 6.0) 으로 났다. +8.0 s 에 (0.05, 3.21) 에서 참값 pitch 가 −1.4° → +20.8° 가 됐고, (0.06, 3.37) 에서 pitch +26°, roll +13°, 몸 높이 0.09 → −0.09 m 로 끝까지 24.5 s 서 있었다. 오른쪽 앞이 내려앉은 자세다.
+- 그 자리의 걸을 수 있는 면(`walkable_surfaces.npz`)에 중심 (0.20, 3.50), 0.3 × 0.3 m 의 막힌 빈칸이 있다(둘레 바닥 z −0.66). 이 문서에 이 구멍의 기록은 없었다.
+- 빠지기 전 그 자리의 비용은 전역 costmap 최대 59(중앙 31), local 최대 57 이고 치명 칸이 없었다. 빠지기 전 두 번의 로그에서 낙차 감지의 live 칸은 모두 잡음으로 분류됐다. 벽시계로 약 6초 전(로봇 (0.4, 1.8))에 `drop: live 26 (lane 0, lane-near 0, speckle 26), memory 4, applied 4`, 약 3초 전((0.2, 2.5))에 `live 15 (… speckle 15)` 다. 잡음 분류는 이어진 칸이 15칸 미만인 덩어리를 버리는 규칙이다(`drop_min_cluster: 15`, 6절). 그 칸들이 구멍 자리인지는 로그에 위치가 없어 확인하지 못했다. `drop_ahead` 감속(0.25 m/s)은 +8.2 s 에 나왔다.
+- 빠진 뒤에는 `drop: live 216 … applied 81` 이 되어 통로를 가로지르는 치명 띠(y 3.5 ~ 5.2)가 생겼고, 계획 실패 13회, 제어기 patience 초과 2회, 복구(wait) 3회 뒤 목표가 실패했다.
+- ① ② 와 18.20 의 주행은 이 구멍의 오른쪽 1 m 이상을 지나갔다(y 2.5 ~ 4.5 에서 x 0.9 ~ 2.5).
+- 평지의 일이고 계단 · 층 판단과 관계없다. 4번이 같은 목표에서 빠지는지는 돌리지 않았다.
+
+**18.14 에 주는 뜻**
+
+- 본 곳으로 되돌아가는 주행에서도 층 판단이 계단 통과를 낫게 한 구간은 없었다. 되돌아가는 4구간 중 3구간은 목표 층을 다시 몰라 3번과 같은 규칙으로 지났다. 층 판단이 선 1구간은 등록 높이 때문에 먼 계단을 골랐다(+87.2 s, +27.1 m).
+- 층 판단은 3번이 쓰지 않는 자료 둘에 기댄다. 그 자리를 live 층 지도가 아직 아는지, 그리고 등록된 flight 끝 높이가 서로 `level_tol` 안에서 맞는지다. 이번에 둘 다 어긋났다.
+- 이 결과가 말하지 않는 것: g5 등록을 고친 뒤의 4번, 겹친 층(이 장면에 없다), `wall_cross: avoid`, 정렬 규칙을 끈 구성, 반복.
+
+**하지 않은 것**: 반복(4번 1회, 3번은 실패한 주행을 포함해 2회), g5 등록을 고친 뒤의 재주행, `/terrain/level_map` 기록과 목표 층을 다시 모르게 된 원인, 4번 ⑦ 이 g2 에서 선 원인, 구멍 앞에서 낙차 감지가 15칸 미만 덩어리로만 나온 까닭과 그 칸들의 위치 · `wall_cross: avoid` 였다면 돌아갔을지 · 면 파일의 다른 막힌 빈칸 119개가 구멍인지 물체 자리인지, 2번(`side_walls_only`), 보드 · 실기.
+
+### 18.22 층 판단 삭제 (2026-12-23 저녁)
+
+사용자 요청: "삭제 설계 이후 그대로 진행". 18.21 뒤 선택지에서 "층 감지 부분을 빼는 설계"를 골랐고, 설계 뒤 승인 없이 이어서 구현하라는 뜻이다. 아래 설계를 먼저 적고 같은 날 구현했다("구현과 확인").
+
+**무엇을 지우나**
+
+- 지우는 것은 4번(전부)에서 3번(층 지도만 뺌)을 뺀 부분이다. 계획기의 **층 판단**과, 그것만 읽는 **live 층 지도**다.
+- 남는 것은 3번이 쓰는 전부다.
+  - 가짜 벽: flight 옆면을 벽으로 둔 계획용 사본.
+  - 안내선: flight 를 길게 지나는 계획을 대기점과 직선으로 다시 짜고, 목표가 같은 동안 기억해 따라간다.
+  - 낭떠러지 우회(`wall_cross`), 막힌 계단 정지(`blocked_flight`), `side_walls_only`, `start_relax_radius`, 게이트(`/terrain/flight_gates`).
+- 목표: 지운 뒤의 계획기가 3번과 같은 계획을 낸다. 3번은 층 지도 토픽을 아무도 내지 않는 이름으로 돌린 4번이었다. 그래서 층 지도가 없을 때 타던 코드 경로만 남기면 된다.
+
+**왜**
+
+| 근거 | 내용 |
+|---|---|
+| 18.19 무작위 지형 50과제 | 층 지도 없이 갈 수 있는 49과제에 모두 도착(4번 49, 2번 47). 낙하 0, 정지 0. 셋 다 도착한 47과제의 주행 시간 합 4173 s(4번 4351 s) |
+| 18.20 1F, 처음 가는 목표 4개 | 둘 다 4 / 4. 4번에서 `route` 는 0번. 층 판단이 걸려 있던 51.9 s 중 51.2 s 는 계단을 다 지난 뒤의 평지 |
+| 18.21 1F, 되돌아가는 목표 7개 | 둘 다 7 / 7. 되돌아가는 4구간 중 3구간은 목표 층을 다시 몰라 3번과 같은 규칙으로 지났다. 층 판단이 선 1구간은 먼 계단을 골랐다(+87.2 s, +27.1 m). 전체 457.8 s 대 605.3 s |
+| 기대는 자료 | 그 자리를 live 층 지도가 아직 아는가, 등록된 flight 끝 높이가 서로 `level_tol` 안에서 맞는가. 18.21 에서 둘 다 어긋났다 |
+| 사용자 판단 (2026-12-23) | "층경로에서 막 2층 1층 감지하고 이상한거 하는거는 좀 별로인거같은데" |
+
+- 층 판단이 주행을 낫게 한 기록은 없다. 이 문장의 범위: 시뮬, 구성마다 1회(18.19 는 과제마다 1회), 겹친 층이 없는 지도.
+
+**방법 비교**
+
+| | 방법 | 얻는 것 | 잃는 것 · 위험 |
+|---|---|---|---|
+| A (고름) | 층 판단 코드와 live 층 지도를 지운다 | 계획기가 층 지도와 등록 높이 일치에 기대지 않는다. 판정 종류 5 → 2. 코드 · 시험 · 파라미터가 준다. 1 s 마다 층 지도를 만들지 않는다 | 되살리려면 git 에서 복원해야 한다 |
+| B | 코드는 두고 기본값만 끈다(`level_topic: ''`) | 설정 한 줄로 되돌린다 | 쓰지 않는 판정 경로 · 시험 · 파라미터 7개가 남는다. 요청은 삭제다 |
+| C | 계획기 패키지를 통째로 지운다(18.14 의 방법) | 가장 많이 준다 | 가짜 벽 · 안내선 · `wall_cross` · `blocked_flight` · `start_relax_radius` 가 같이 없어진다. 계획기 없이 돈 18.15(옆이 열린 경사로, 정렬 규칙 켬) 는 도착하지 못했다 |
+
+A 를 고른 까닭: 18.19 ~ 18.21 에서 3번이 돈 그대로를 남기는 가장 작은 삭제다. B 는 삭제가 아니고, C 는 도착하지 못한 기록이 있는 구성으로 간다.
+
+**지우는 곳**
+
+| 저장소 | 지우는 것 | 고치는 것 |
+|---|---|---|
+| navi_nav2 `nav2_level_route_planner` | `route_logic`: `decide` 와 층 그래프(`clusterLevels` · `matchLevel` · `searchRoutes` · `routesBetween` · `pickRoute` · `leaveFlight` · `routeLength`), 층 지도 조회(`LevelGrid` · `queryLevel` · `allUnknown` · `extendsGrid`), 대기점 · 지나감 판정의 층 확인(`levelAgrees`, `walkedOver` 의 높이 조건), `DecisionKind::SameLevel`, `Params`. 플러그인: 층 지도 구독 · 보관 · 신선도, `planLevelRoute`, 상태 줄의 `start_z` · `goal_z` | `planOnce`: 게이트에서 높이차가 `min_level_step` 이상인 flight 를 고르고(`levelEdges`, 새 함수) 기억한 경로 → 평면 경로 순서로 간다. `followMemory` · `Staging` 에서 층 지도 인자를 뺀다 |
+| 같은 저장소 | `nav2_params_elevation.yaml` 주석 블록의 층 파라미터 6줄 | 패키지 README, 저장소 README · CHANGELOG |
+| elevation_mapping_cupy | `haechi_terrain/levels.py`, `tests/test_levels.py`, `terrain_global_node.py` 의 층 지도 부분(파라미터 3개, 함수 5개, reset 의 층 지도 비우기), `haechi.launch.py` · `stairs.yaml` 의 `level_topic` · `level_source_topic` | `gridmap_layer` 는 `stairs_obstacle` 이 쓴다. 새 모듈 `haechi_terrain/gridmap.py` 로 옮기고 시험도 옮긴다. README · CHANGELOG · 주석 |
+| NAVI | 없음 | 없음 |
+| 하니스 `~/data/haechi_sim/scripts` | 없음 | 없음. 계획기 이름 · `enabled` · `start_relax_radius` · `blocked_flight` · `wall_cross` 만 넣는다 |
+
+**없어지는 파라미터와 상태 줄**
+
+- 계획기: `level_route.level_topic` · `level_tol` · `max_hops` · `query_radius` · `hysteresis` · `level_timeout` · `live_z_tol`. yaml 에 남아 있어도 선언하지 않는 키라 읽지 않는다(오류가 아니다).
+  - `live_z_tol` 은 0 이하로 두면 live 높이 확인(S2)을 끄는 스위치이기도 했다. 이제 끄는 방법은 `live_z_frame: ''` 하나다. 0 이하로 둔 설정은 세 저장소와 하니스에 없다(`grep`).
+- 남는 것: `enabled` · `side_walls_only` · `gates_topic` · `gate_timeout` · `min_level_step`(안내선을 놓을 flight 의 최소 높이차) · `live_z_frame` · `sensor_height` · `status_topic` · `blocked_flight` · `wall_cross` · `wall_cross_cost` · `wall_cross_detour_max` · `start_relax_radius`.
+- elevation: `terrain_global_node` 의 `level_topic` · `level_source_topic` · `level_max_cells`. 토픽 `/terrain/level_map` 이 없어진다.
+- 상태 줄은 `decision=fallback|fallback_gated hops=… legs=… reason=… ms=…` 이 된다.
+  - `start_z` · `goal_z` 칸과 판정 `same_level` · `route` · `on_flight` 가 없어진다.
+  - 이유는 `-` · `no_gates` · `gates_stale` · `sticky` · `flight_blocked_no_detour` · `side_walls_only` · `exception` 만 남는다. `disabled` 는 코드에 있지만 발행되지 않는다(`enabled: false` 면 상태 토픽을 만들지 않는다). 게이트가 있을 때 3번은 `no_level_map` 이었고 이제 `-` 다.
+- 이름은 바꾸지 않는다. 패키지 · 플러그인(`nav2_level_route_planner/LevelRoutePlanner`), 접두어 `level_route.`, 상태 토픽, 판정 말 `fallback` · `fallback_gated` 다. 하니스 기록기와 분석 스크립트가 이 이름을 읽는다.
+
+**같이 없어지는 동작** (4번에만 있던 것)
+
+| 동작 | 지금까지의 기록 |
+|---|---|
+| 층 그래프로 flight 순서를 고른다(`route`). 두 경로 사이 hysteresis | 18.20 에서 0번. 18.21 에서 1구간(먼 계단을 골랐다) |
+| 같은 층 목표면 flight 를 전부 막고 계획한다(`same_level`) | 18.20 에서 51.2 s, 모두 계단을 지난 뒤의 평지 |
+| 계단 위에서 새 목표를 받으면 바라보는 쪽 끝으로 먼저 나가 대기점에서 돈다(`on_flight` 의 방향 규칙, S2) | 18.20 에서 0.7 s, 18.21 에서 9.6 s. 남는 규칙은 평면 경로가 나가는 쪽 끝으로 곧게 나간다(후진 허용은 사용자 결정) |
+| flight 를 막 벗어난 짧은 구간(`exitHold`, 17.20)에서 로봇을 아직 그 flight 위로 치던 조건 둘: 나간 방향을 그대로 바라볼 때만, 목표가 그 구간 안에 없을 때만 | 3번에서는 이 코드까지 가지 않았다. 남는 경로 기억(`followMemory`)에는 두 조건이 없다. 목표가 같은 동안, 한 번 올라탄 flight 는 그 구간 끝까지 붙잡는다 |
+| 구역이 겹친 두 flight 안에 서 있으면 축에 더 가까운 쪽을 고른다(Q5) | 3번에서는 이 코드까지 가지 않았다. 남는 규칙은 평면 경로가 먼저 들어서는 구역의 flight 를 쓴다(같으면 등록 순서) |
+| 층 지도 높이와 live 높이가 다르면 층 경로를 쓰지 않는다(`live_z_mismatch`) | 대상이 없어진다 |
+| 대기점 아래 층 지도 칸이 그 끝 높이와 0.15 m 안인가, 지나간 flight 뒤의 높이가 출구 높이인가 | 3번은 costmap 규칙만 썼다(대기점 footprint 에 치명 칸 없음, 중심선 226 미만) |
+| 리뷰 지적 5번: 층 지도 범위가 줄면 경로 기억을 버린다(18.12). 층 지도가 비워졌을 때(`/terrain/global_grid/reset` 뒤의 빈 지도)와 다른 지도로 바뀌었을 때 버리던 것도 같이 없어진다 | 대상 코드가 없어진다. 남는 기억은 지형 초기화와 묶여 있지 않다. 계획마다 게이트 위치와 로봇 위치로 다시 맞춰 보고, 목표가 바뀌거나 게이트가 오래되면 버린다(3번과 같다) |
+
+- 17.18-3 의 기록(옆이 열린 경사로에서 옆면을 넘는 계획 37개 중 19개 → 175개 중 0)은 계획기 전체를 켜고 끈 비교다. 그 차이를 만드는 가짜 벽은 남는다.
+- 겹친 층(같은 x, y 에 바닥이 둘)은 층 판단이 있을 때도 시험한 적이 없다. 2D costmap 도 live 층 지도도 칸마다 값이 하나다.
+
+**부수 효과**
+
+- `terrain_global_node` 가 매퍼의 `elevation_map_raw`(5 Hz)를 구독하지 않는다. `stairs_obstacle:=true` 면 `stairs_prior_publisher` 가 같은 토픽을 구독하므로 매퍼는 계속 낸다. 꺼져 있으면 구독자가 없어 매퍼가 그 토픽을 내지 않는다(계단 지도 없이 띄울 때 이미 그렇게 돈다).
+- `/terrain/global_grid/reset` 은 지형 기억과 낙차 기억만 지운다.
+
+**시험** (실패를 먼저 보고 고친다)
+
+| 시험 | 고치기 전 | 뒤 |
+|---|---|---|
+| `test_level_route_planner`: 층 파라미터 7개가 선언되지 않는다 | 선언돼 있어 실패 | 통과 |
+| 같은 파일: 상태 줄이 `decision=fallback_gated hops=g0:down legs=N reason=- ms=…` 이고, 같은 목표의 다음 계획은 `reason=sticky` | `start_z` · `goal_z` · `no_level_map` 이 있어 실패 | 통과 |
+| `test_route_logic` `levelEdges`: 높이차 0.29 m 는 빼고 0.30 m 부터 | 함수가 없어 컴파일 실패 | 통과 |
+| 같은 파일: `followMemory` 에 지면 높이를 주면, 통로 높이와 0.25 m 넘게 다른 로봇은 flight 위가 아니다 | 인자 자리가 달라 컴파일 실패 | 통과 |
+| `tests/test_gridmap.py`: `gridmap_layer` | 모듈이 없어 실패 | 통과 |
+
+- `test_route_logic` 41개 가운데 층 판단만 보던 10개는 지운다. 6개는 `decide` 를 거치지 않게 고쳐 남긴다(신선도, flight 위 모서리, 통로 높이, 다음 hop 의 출발점, 대기점 맞추기, 높이차 하한).
+- 남는 동작의 기준은 기존 `PlanRunsOutToTheLowerWaitPointByDefault`(층 지도 없이 대기점까지 나가는 계획)와 `side_walls_only` 2개다. 고치지 않은 채 통과해야 한다.
+
+**확인 순서**
+
+1. 두 패키지 빌드.
+2. 계획기 패키지 `colcon test` 전체, elevation `python3 -m unittest discover -s tests` 전체.
+3. 1F 되돌아가는 주행 1회(18.21 의 `goals_return2.txt`)를 3번 기록(7 / 7, 457.8 s, 135.4 m)과 비교. 코드를 바꿔서 넣는 확인 주행이다.
+4. 다른 눈의 코드 검토.
+
+**하지 않는 것**: 이름 바꾸기, `LaneAlignCritic`(보류), 게이트 형식, 하니스 수정, 커밋 · push, 보드 · 실기.
+
+**구현과 확인** (2026-12-23 저녁, PC)
+
+지운 양:
+
+| 곳 | 앞 | 뒤 |
+|---|---|---|
+| 계획기 소스 4개 (`route_logic.{hpp,cpp}`, `level_route_planner.{hpp,cpp}`) | 3535줄. 커밋된 판은 3529줄이고 6줄은 커밋 전인 `side_walls_only` 스위치다 | 2788줄 |
+| `test_route_logic.cpp` | 1349줄, 41개 | 1004줄, 33개 (검토 뒤 1개 더함) |
+| `test_level_route_planner.cpp` | 3개 | 11개 (검토 뒤 4개 더함) |
+| `haechi_terrain/levels.py`, `tests/test_levels.py` | 291줄, 263줄(17개) | 없음 |
+| `terrain_global_node.py` | 657줄 | 557줄 |
+| 새 파일 | | `haechi_terrain/gridmap.py`(17줄), `tests/test_gridmap.py`(1개), `tests/test_global_reset.py`(2개) |
+
+설계와 달라진 점:
+
+- `test_route_logic` 에서 지운 시험은 10개가 아니라 13개다. `decide` 를 거치던 3개(`MinLevelStep`, `OnFlightLeavesTheWayItFaces`, `OnFlightNeedsCorridorHeight`)는 고쳐 남기지 않고 지웠고, 같은 규칙을 `decide` 없이 보는 새 시험(`LevelEdgesClimbAtLeastTheMinStep`, `LaterHopStartsAtThePreviousExit`, `CorridorHeight`)을 넣었다. `StickyMemoryNeedsCorridorHeight` 까지 새 시험은 4개다(41 + 4 − 13 = 32).
+- `terrain_global_node` 의 reset 을 보는 시험(`tests/test_global_reset.py`)을 더했다. reset 에는 시험이 없었다.
+- 설치 폴더에 남은 끊어진 링크(`install/…/haechi_terrain/levels.py`)와 그 캐시 2개를 지웠다. symlink 설치는 원본을 지운 파일의 링크를 치우지 않는다.
+
+시험 (실패를 먼저 본 것):
+
+| 시험 | 고치기 전 | 뒤 |
+|---|---|---|
+| `DeclaresNoLevelMapParameters` | 7개가 선언돼 있어 실패 | 통과 |
+| `StatusLineOfAGatedPlanAndOfItsRepeat` | `… start_z=- goal_z=- legs=1 reason=no_level_map …` 라 실패 | 통과 |
+| `LevelEdgesClimbAtLeastTheMinStep`, `StickyMemoryNeedsCorridorHeight` | 컴파일 실패(`levelEdges` 없음, `followMemory` 인자) | 통과 |
+| `tests/test_gridmap.py` | ImportError | 통과 |
+| `tests/test_global_reset.py` 2개 | `AttributeError: … no attribute 'levels'` | 통과 |
+
+- 계획기 패키지 `colcon test`: `test_route_logic` 33개, `test_level_route_planner` 11개 모두 통과(검토 지적을 반영한 뒤 19:32 실행. 아래 주행 때는 32개 · 7개였다).
+- elevation `python3 -m unittest discover -s tests`: 257개 통과, 1개 건너뜀(고치기 전 271개에서 17개를 지우고 3개를 넣었다).
+- 남는 동작의 기준 시험 3개(`PlanRunsOutToTheLowerWaitPointByDefault`, `side_walls_only` 2개)는 고치지 않은 채 통과했다.
+
+1F 되돌아가는 주행 1회 (`rm1`, `nav_live_20261223_185512`). 18.21 의 3번 주행(`n3`, `nav_live_20261223_172342`)과 같은 yaml, 같은 목표 7개다. yaml 에는 지운 키 `level_topic: /terrain/level_map_off` 가 그대로 들어 있었고 무시됐다.
+
+| | n3 (지우기 전, 층 지도 안 줌) | rm1 (지운 뒤) |
+|---|---|---|
+| 도착 | 7 / 7 | 7 / 7 |
+| 시간 합 | 457.8 s | 466.2 s |
+| 거리 합 | 135.4 m | 137.1 m |
+| 2 s 이상 정지 (참값) | 0 | 0 |
+| 후진 시간 | 28.8 s | 35.2 s |
+| 복구 동작, 계획 실패 | 0, 0 | 0, 0 |
+| 판정 | `fallback`, `fallback_gated` | 같다 |
+| 구간별 hop | | 7구간 모두 n3 와 같다 |
+
+구간별 시간(s): n3 78.6 · 74.6 · 68.8 · 35.0 · 67.5 · 59.6 · 73.7, rm1 79.9 · 74.1 · 67.3 · 35.7 · 77.3 · 60.5 · 71.4.
+
+- 다섯 번째 구간이 9.8 s 길다. 오른쪽 계단의 맨 위 flight(등록 2번)를 내려가는 데 30.2 s 가 걸렸다(n3 20.2 s). 같은 flight 를 내려가는 일곱 번째 구간은 23.0 s 로 n3(26.6 s)보다 짧다. 두 주행 모두 그 flight 는 `fallback` 계획으로 내려갔다. 1회씩이라 이 차이가 코드 때문인지는 가릴 수 없다. 같은 주행 안의 두 번도 6.4 s(n3), 7.2 s(rm1) 달랐다.
+- 돌고 있는 스택에서 본 것: `/terrain/level_map` 토픽이 없다. `planner_server` 의 `level_route.*` 파라미터는 남긴 12개뿐이다. `terrain_global_node` 에 `level*` 파라미터가 없다. `elevation_map_raw` 구독자는 `stairs_prior_publisher` 하나이고, 옮긴 `gridmap_layer` 로 장애물을 감지했다. `/terrain/global_grid/reset` 이 1회 불렸고 오류가 없었다. 로그의 Traceback 5건은 모두 종료 신호 뒤 다른 노드의 것이고 n3 와 같은 수다.
+- 계획기 기동 로그: `LevelRoutePlanner level_route enabled (gates '/terrain/flight_gates', timeout 3.0 s), start_relax_radius 0.60 m, blocked_flight stop, wall_cross log (cost >= 152, detour <= 40 m)`.
+
+검토 (같은 날. 코드를 고치지 않는 별도 검토자가 두 저장소의 변경분을 커밋된 판과 견줘 읽었다. 빌드와 실행은 하지 않았다):
+
+- 치명 · 중요 지적은 없다. "층 지도가 없을 때의 옛 계획기와 같은 계획을 낸다"는 경로별로 읽어 확인했다. 옛 `decide` 는 층 지도가 없으면 기억 · 방향 · live 높이를 읽기 전에 돌아갔고, 남은 함수는 옛 함수에서 층 지도 분기만 빠진 것이다. 두 저장소와 NAVI 에 지운 이름을 쓰는 코드 · 설정 · 주석은 남지 않았다.
+- 작은 지적 7개와 처리.
+
+| 지적 | 처리 |
+|---|---|
+| "같이 없어지는 동작" 표에 층 지도가 비워질 때 기억을 버리던 것이 빠졌다 | 표에 넣었다 |
+| 같은 표에 `decide` 에만 있던 규칙 셋이 빠졌다(출구 구간의 방향 조건, 목표가 그 구간 안일 때, 겹친 구역에서 축에 가까운 flight) | 표에 넣었다 |
+| 패키지 README: `no_gates` 는 게이트가 있어도 나올 수 있다, `disabled` 는 발행되지 않는다, flight 위에서 출발하는 경우가 3번 규칙 설명에 없다 | 고쳤다. 위 이유 목록에서도 `disabled` 를 뺐다 |
+| CHANGELOG 에 `live_z_tol: 0` 이 조용히 무시된다는 말이 없다 | 한 문장 넣었다(`live_z_frame: ''` 로 끈다) |
+| 시험 주석 하나가 지운 장면을 말한다 | 좌표 설명으로 바꿨다 |
+| 시험 빈틈(전부터 있던 것): TF 를 준 플러그인 시험, 올라탄 적 없는 flight 를 지나갔는지의 판정, 지운 키를 넣어 보는 시험 | 앞의 둘에 시험 5개를 넣었다. 셋째는 넣지 않았다(아래) |
+| 새 파일 `gridmap.py` 는 symlink 설치에서도 다시 빌드해야 install 에 생긴다 | elevation CHANGELOG 에 적었다. 이 PC 는 다시 빌드했다 |
+
+- 넣은 시험 5개는 있는 동작을 보는 것이라 처음부터 통과했다. 그래서 계획기 코드를 한 줄씩 일부러 바꿔 실패하는지 봤다. 6가지 모두 해당 시험이 실패했다. 바꾼 줄은 되돌렸고 원본과 같은지 `cmp` 로 확인했다.
+
+| 일부러 바꾼 것 | 실패한 시험 |
+|---|---|
+| `walkedOver` 에서 출구 쪽 접근 구간 조건을 뺌 | `StickyMemoryHopCrossedBetweenPlans` |
+| `walkedOver` 에서 옆 방향 한계를 뺌 | 같은 시험 |
+| `gateFallback` 이 지면 높이 대신 센서 높이를 견줌 | `PlanFromOnTheRampIsRebuiltAtTheRampHeight` |
+| `gateFallback` 의 높이 검사를 뺌 | `PlanFromTheRampZoneOnAnotherFloorTurnsAtTheFoot` |
+| `liveZ` 가 `live_z_frame` 을 읽지 않음 | `EmptyLiveZFrameSwitchesTheHeightCheckOff` |
+| `planSticky` 가 지면 높이 대신 센서 높이를 견줌 | `RepeatFromOnTheRampAtItsHeightGoesOnDown` |
+
+- 지운 키를 넣어 보는 시험을 넣지 않은 까닭: 선언하지 않은 키를 무시하는 것은 rclcpp 의 동작이다. 계획기 쪽에서 그 시험을 깨뜨릴 변경은 키를 다시 선언하는 것뿐이고 `DeclaresNoLevelMapParameters` 가 이미 본다. yaml 의 옛 키가 실제로 무시되는 것은 rm1 에서 봤다.
+- 검토 뒤 계획기 소스는 바꾸지 않았다. 바뀐 것은 시험과 문서다. rm1 은 다시 돌리지 않았다.
+
+**하니스 정리 (2026-12-24 오전, 사용자 요청)**
+
+설계의 "하지 않는 것"에 넣었던 하니스 수정을 사용자 요청으로 했다. `~/data/haechi_sim` 전체를 `grep` 해, 지운 것을 가리키는 두 곳을 고쳤다. 두 파일은 하니스 git 이 추적하지 않아 사본을 먼저 뒀다(`~/data/harness_backup_20261224/nav_live.sh.before`, `terrain_random.py.before`).
+
+| 파일 | 고친 것 |
+|---|---|
+| `scripts/terrain_random.py` | 머리 설명의 `no level map` 두 줄(33–34행)을 지웠다. 코드는 그대로다 |
+| `scripts/nav_live.sh` | 143–150행. `level_route:` 에 덧붙이던 `plain_planner`, `timing_log`, `hybrid:` 블록과 환경 변수 `NAV_LIVE_PLANNER` · `NAV_LIVE_HYBRID_RADIUS` · `NAV_LIVE_TIMING` 을 지웠다. 계획기에서는 18.9 에서 지운 것이고, 18.2 표가 "도구는 고치지 않는다"로 남겨 둔 줄이다. 이제 `blocked_flight` · `wall_cross` 만 덧붙인다. "2/4 nav2 active" 로그의 `planner $PL` 도 뺐다 |
+
+고칠 것이 없던 곳:
+
+- `guard_recorder.py` · `guard_eval.py` · `guard_report.py` · `guard_plot.py`: `/level_route/status` 의 `decision` · `reason` 을 글자 그대로 센다. 판정 말이 줄어도 그대로 돈다.
+- `nav2_params_stairs.py`: 넣는 것은 플러그인 이름, `start_relax_radius`, `level_route.enabled` 로 모두 남은 이름이다.
+
+확인 (시뮬레이터는 띄우지 않았다):
+
+- `bash -n nav_live.sh` 통과. `terrain_random.py --help` 종료 코드 0.
+- `nav_live.sh` 의 지형 규칙 분기를 따라 설정 파일을 만들었다(`nav2_params_stairs.py` + 스크립트에서 뽑은 `sed` 줄, `blocked_flight: stop`, `wall_cross: log`). 고치기 전 줄로 만든 것과 견주면 `plain_planner: navfn` 한 줄만 빠진다. `GridBased.level_route` 는 `enabled: true`, `blocked_flight: stop`, `wall_cross: log` 다.
+- 목표 방향 단계까지 따라 만든 파일을 rm1 이 실제로 쓴 `nav2_params.yaml` 과 견주면 두 줄만 다르다: `level_topic: /terrain/level_map_off`(rm1 을 돌린 `tour.sh nolevel` 의 패치)와 `plain_planner: navfn`. 둘 다 계획기가 선언하지 않는 키다.
+- 하니스에 `level_map` · `level_topic` · `plain_planner` · `timing_log` · `NAV_LIVE_PLANNER` · `NAV_LIVE_TIMING` · `NAV_LIVE_HYBRID` 가 남지 않았다(`grep`).
+
+그대로 둔 것: `~/data/guard_envs/batch_nl3_20261223/` 의 `worker.sh` 와 `onef/patch_no_level_map.py`(`tour.sh nolevel`). 18.19–18.22 주행을 만든 스크립트라 기록으로 둔다. 이 스크립트가 넣는 `level_topic` 은 이제 무시된다. 보드 도구 `run_rt.sh`(18.2 표)도 그대로다.
+
+남은 것:
+
+- 실제 로봇 기록은 없다. 위아래로 겹친 층이 있는 지도에서는 돌리지 않았다.
+- 커밋하지 않았다.
+
+### 18.23 haechi 기본을 전부 켬 (2026-12-24, 소유자 결정)
+
+**요청 (사용자, 2026-12-24)**: "haechi에서 기본적으로 전부 다 켠 상태로 할 수 있도록 수정해." 그 전의 방침은 "실기에서 확인한 뒤 켠다"였다(17.13, 18.3, 런치 인자 설명의 "Default log until checked on the robot"). 18.5 의 "실기에서 켜기 전 시험 목록"(모두 log 주행을 먼저)은 하지 않은 채로 켠다. 안전 검토 R1(18.9)과 운영 제한은 그대로다.
+
+**바꾼 것**
+
+| 곳 | 전 | 후 |
+|---|---|---|
+| NAVI `navi_lidar/config/profile/haechi.yaml` `elevation.localization_args` | `terrain_prior`, `stairs:=true`, `stairs_map`, `terrain_speckle_min:=4` | 뒤에 `drop_guard:=true stairs_obstacle:=true speed_limit:=true body_wall:=true flight_skirt:=0.6 ceiling_clear:=1.5` |
+| navi_nav2 `nav2_params_elevation.yaml` 계획기 | `NavfnPlanner` (계단 계획기 블록은 주석) | `LevelRoutePlanner`, `start_relax_radius: 0.6`, `level_route.enabled: true`, `blocked_flight: stop`, `wall_cross: log` |
+| 같은 파일 MPPI | critics 9개, `LaneAlignCritic` 블록 주석, `footprint_gate_radius: 0.0`, `escape_enabled: false` | critics 에 `LaneAlignCritic` 추가, 블록 `enabled: true`(나머지 값은 코드 기본과 같다), `0.92`, `true` |
+| navi_nav2 `navigation2/package.xml` | 없음 | `exec_depend nav2_level_route_planner`(`--packages-up-to nav2_bringup` 이 같이 빌드한다) |
+
+바꾸지 않은 것: elevation 런치 기본값(`log` · 끔), `mapping_args`, 코드 기본값, 공통 `nav2_params.yaml`. `flight_skirt_cost 89` · `flight_skirt_foot 1.2` · `terrain_lethal_forget_s 30` 은 런치 기본이 이미 달린 값이다. `elevation:` 절이 있는 프로파일은 haechi 뿐이라 다른 로봇은 달라지지 않는다.
+
+정한 것 셋:
+
+- `wall_cross` 는 `log`. 1F 건물 지도에서 `avoid` 가 20 m 길 대신 54 m 를 돌았다(12-17, 18.20). 무작위 지형 배치(18.19)는 `avoid` 로 달렸다.
+- `LaneAlignCritic` 포함. 12-23 대화에서 이 규칙의 논의를 미뤘으나, 달린 구성(18.20 ~ 18.22)에 들어 있고 요청이 "전부"다.
+- `blocked_flight: stop` 은 `stairs_obstacle:=true` 와 짝이다. 계획기는 전역 격자의 flight 구역 안 lethal 칸으로 판정하고, 그 칸은 `stairs_obstacle:=true` 일 때만 생긴다.
+
+**켠 구성이 달린 구성과 같은가**: 스위치는 같다. 전부터 있던 세 가지(Nav2 팽창, 목표 방향, elevation 런치 인자)가 다르다.
+
+- 스위치. 하니스에서 "로봇 스위치 그대로"(`nav_live.sh --robot-defaults`: yaml 그대로 + 프로파일 인자)와 기본 모드(18.20 ~ 18.22 를 달린 모드)가 만드는 Nav2 파라미터 파일은 같다(299 키, 목표 방향 단계 포함). elevation 규칙 인자도 같은 여섯이다. 12-23 18:55 주행(18.22 의 `rm1`)이 쓴 파일과는 지운 미선언 키 둘(`level_topic`, `plain_planner`)과, 코드 기본값과 같은 값이 명시된 18 키만 다르다.
+- 다른 것 ① Nav2 팽창. 하니스는 Nav2 를 시뮬 전용 프로파일로 띄운다(`nav2_robot:=haechi_sim`, 하니스의 `profile_haechi_sim.yaml`, 2026-10-29: 로봇 값으로는 시뮬에서 몸이 벽에 닿아 넓혔다. `nav_live.sh` · `mode_up.sh` 에 고정). 그래서 이 문서의 시뮬 주행은 아래 왼쪽 값으로 달렸고, 로봇 값으로 달린 기록은 이 문서에 없다. 12-23 18:55 주행의 파일에 런치의 재작성(`RewrittenYaml`)을 따로 돌려 얻은 값과, 로봇 경로 기동(아래)의 최종 파일 값이다.
+
+  | | 시뮬 주행 (`haechi_sim`) | 로봇 (`haechi`) |
+  |---|---|---|
+  | local costmap `inflation_radius` / `cost_scaling_factor` | 0.5 / 3.0 | 0.9 / 6.0 |
+  | `ObstaclesCritic` `inflation_radius` / `cost_scaling_factor` | 0.5 / 3.0 | 0.9 / 6.0 |
+  | global costmap `inflation_radius` / `cost_scaling_factor` | 1.5 / 3.0 | 0.55 / 6.0 |
+  | `repulsion_weight`, `prune_distance`, footprint, collision_monitor 폴리곤 | 0.9, 2.2 (같다) | 0.9, 2.2 |
+
+  전역 격자에서 벽 둘레의 152 이상인 띠가 좁아진다: 내접 반경 밖 0.17 m → 0.08 m(252·exp(−s·d) ≥ 152 에서 d ≤ 0.506 / s). `wall_cross` 가 세는 칸, `flight_skirt`(89)와 팽창 비용의 경합, 경로가 벽에서 떨어지는 거리가 이 값에 걸려 있다.
+- 다른 것 ② 목표 방향. 1F 주행(18.20 ~ 18.22)은 목표 방향을 본다(`yaw_goal_tolerance` 0.25, `GoalAngleCritic` 켬: 하니스 기본 `NAV_LIVE_GOAL_YAW=1`). 로봇은 계단 변형이라 보지 않는다(3.14, 끔).
+- 다른 것 ③ elevation 런치 인자. 하니스는 `haechi.launch.py` 를 자기 인자로 띄우고, 로봇은 `haechi_nav.launch.py` 가 프로파일 인자를 넘긴다. 두 쪽의 최종 인자 48개를 견주면(런치 기본 + 넘긴 값, 하니스 기본 모드 기준) 규칙 스위치 여섯과 `terrain_speckle_min` · `stairs_cost` · `flight_skirt_cost` · `flight_skirt_foot` · `terrain_lethal_forget_s` · `terrain_fps` · `map_length` 는 같고 아래가 다르다.
+
+  | 인자 | 시뮬 주행 | 로봇 |
+  |---|---|---|
+  | `terrain_forget_s` (다시 보지 못한 live 칸이 지도 값으로 돌아가는 시간) | 30.0 | 0.0 (계속 기억) |
+  | `body_margin_grid` (몸 밑 + 이 여유를 빈 칸으로) | 0.3 | 0.10 |
+  | `body_filter`, `body_margin` | true, 0.3 | false, 0.0 |
+  | `use_semantics`, `geom_grid` | false, false | true, true |
+
+- 그 밖에 로봇 경로의 최종 Nav2 파일이 하니스 파일과 다른 것은 BT 파일 경로(주석을 빼면 같은 트리)와 부팅 지도뿐이다.
+- ① ~ ③ 은 이번에 바꾸지 않았다. 하니스가 로봇과 달리 두고 있던 값이다.
+
+**이제 haechi 기본에서 해당하는 알려진 항목** (새로 생긴 것이 아니다. 18.5 · 18.12 에 있던 것이고 해당 조건이 기본이 됐다)
+
+| 항목 | 조건 | 상태 |
+|---|---|---|
+| 낙차 검출이 멈췄을 때 몸 뒤 띠의 미지 칸이 lethal 이 되지 않음 (18.12 #2) | `drop_guard:=true` | 사용자 판단: 그대로 둔다 |
+| TF 가 끊기면 입력 정체 fail-safe 가 걸리지 않음 (18.12 #3) | `drop_guard:=true` | 사용자 판단: 조건이 생기지 않는다고 본다 |
+| `LaneAlignCritic` 이 flight 끝 약 0.3 m 앞에서 풀림 (18.12 #4) | `LaneAlignCritic` 켬 | 사용자 판단: 의도한 동작 |
+| 제한 0.25 m/s 에서 `wz` 상한 0.33 < 회전 하한 0.4. 회전 · 후진이 제한보다 빠르다 (18.5) | `speed_limit:=true` | 고치지 않음. 달린 구성도 같은 조합이다 |
+| `terrain_speed_limit` 이 끝날 때 제한을 풀지 않음 (18.12 경미) | `speed_limit:=true` | 고치지 않음. 계단 · 낙차 근처에서 localization 을 내리면 마지막 제한(0.25 ~ 0.30 m/s)이 controller 에 남는다. localization 을 다시 올리면 노드가 첫 주기에 새 값을 보내고, mapping 으로 바꾸면(`mapping_args` 는 `log` 라 발행자가 없다) Nav2 를 다시 띄울 때까지 남는다(코드 추적, 실행해 보지 않음) |
+| 먼 낙차(89)에 잊기 시계가 없음 (18.12 경미) | `drop_guard:=true` | 고치지 않음 |
+| 나란한 두 flight 에서 index 가 낮은 게이트를 고름, 채점 1.8 ~ 2.9 ms (18.12 경미) | `LaneAlignCritic` 켬 | 고치지 않음 |
+| `escape_enabled_` 덮어쓰기(반경을 실행 중에 올려도 탈출이 돌아오지 않음), 진단 WARN 에 간격 제한 없음 (18.12 경미) | 탈출 켬 | 고치지 않음 |
+| 계획기의 한계: 게이트가 없으면 `wall_cross` 무동작 등 (`nav2_level_route_planner/README.md`) | 계획기 켬 | 고치지 않음 |
+| footprint 게이트 · 탈출 · 계획기의 Orin CPU | 켬 | 재지 않음(17.13, 18.5) |
+
+**빌드**: 설정이 `nav2_level_route_planner` 와 `LaneAlignCritic`(`nav2_mppi_controller`)을 기본으로 부른다. 둘이 빌드되어 있지 않으면 planner_server · controller_server 가 플러그인을 찾지 못해 Nav2 가 올라오지 않는다. `HAECHI_BOARD.md` 의 빌드 명령에 두 패키지를 넣었다. 보드의 빌드 상태는 보지 않았다.
+
+**하니스** (백업 `~/data/harness_backup_20261224/*.before_allon`)
+
+| 파일 | 바꾼 것 |
+|---|---|
+| `nav2_params_stairs.py` | `GUARD_TERRAIN_NAV` 를 세 상태로 나눴다: `1` 켬, `0` · 없음 끔(끈 값을 적어 넣는다), `asis` yaml 그대로. 전에는 `0` 이 "yaml 그대로"였고 그것이 끔이었다. yaml 이 켜진 뒤에도 `1` 과 `0` 이 전과 같은 설정을 내게 한 것이다. `1` · `0` 에서는 yaml 의 `blocked_flight` · `wall_cross` 줄을 주석으로 바꾼다: 호출하는 쪽이 `level_route:` 뒤에 자기 줄을 넣는데(`nav_live.sh`, 12-23 배치의 `GUARD_NAV_SED`), Nav2 런치가 yaml.safe_load 로 읽어 키가 겹치면 뒤 줄을 쓴다. 추가: `--check <파일>`(겹친 키가 있으면 실패), `--elevation_args`(프로파일의 localization 인자, `{map_dir}` 이 든 것은 뺀다) |
+| `nav_live.sh` | `--robot-defaults` = `asis` + 프로파일 인자(전에는 런치 기본 + NavFn). 패치 뒤 겹친 키 검사 |
+| `guard_run.sh` | `GUARD_NAV_SED` 뒤 겹친 키 검사 |
+
+`mode_up.sh` · `nav_bag.sh` · `guard_run.sh` 는 `GUARD_TERRAIN_NAV` 없이 부르므로 전처럼 끈 설정을 받는다. 로봇 그대로를 받으려면 `GUARD_TERRAIN_NAV=asis` 를 준다.
+
+**확인 (2026-12-24 오전, 시뮬 주행은 새로 하지 않았다)**
+
+| 확인 | 결과 |
+|---|---|
+| 프로파일을 NAVI 해석기(`elevation_profile.resolve`)로 읽어 `haechi_nav.launch.py --show-args` 와 대조 | localization 인자 10개, mapping 인자 4개가 모두 선언돼 있다 |
+| 로봇과 같은 경로로 Nav2 기동: `nav2.launch.py robot:=haechi`(`params_file` 없음). PC, 격리 도메인, 정적 TF, 빈 `/terrain/global_grid` | 두 lifecycle manager active, ERROR 0. 로그: `LevelRoutePlanner level_route enabled (gates '/terrain/flight_gates', timeout 3.0 s), start_relax_radius 0.60 m, blocked_flight stop, wall_cross log`, `ObstaclesCritic: footprint gate radius 0.92 m (stride 4), escape on`, `LaneAlignCritic ... enabled`. 3 m 앞 계획 1건 성공(120 pose). `/level_route/status` 는 `decision=fallback reason=no_gates`(게이트를 내는 elevation 을 띄우지 않았다) |
+| 그 노드들의 파라미터(`ros2 param get`) | 계획기 `LevelRoutePlanner` · 0.6 · `enabled True` · `stop` · `log`. critics 10개(`LaneAlignCritic` 포함), `LaneAlignCritic.enabled True`, `GoalAngleCritic.enabled False`(계단 변형). 게이트 0.92 / 4, 탈출 True. 하한 `[0.2, 0.4]`, 후진 -0.2 |
+| 하니스 오프라인 점검 | 상태 `1`: 전(옛 생성기 + 옛 yaml)과 견줘 코드 기본값과 같은 18 키가 명시된 것만 다르다. 상태 `0`: 끈 값을 적은 키와 그 상태에서 읽히지 않는 키, 모두 21개가 더 있을 뿐이다. 12-23 배치의 `GUARD_NAV_SED` 두 가지를 넣어도 겹친 키가 없고 넣은 값이 읽힌다. yaml 그대로인 파일에 같은 삽입을 하면 검사가 잡는다(exit 1) |
+| `nav2_level_route_planner` gtest | 33 + 11 통과 |
+
+스크립트와 출력: `~/data/harness_backup_20261224/allon_check/`(`check_allon.sh` · `check_allon.out.txt`, `robot_bringup_check.sh` · `out/robot/nav2.log` · `out/robot/robot_params.yaml`, 시뮬과 로봇의 elevation 인자 대조 `elev_args_diff.py` · `elev_args_diff.out.txt`, 바꾸기 전 파일 `before/`).
+
+**하지 않은 것 · 남은 것**
+
+- 실기 주행은 없다. 18.5 의 "실기에서 켜기 전 시험 목록"이 그대로 남아 있다. 이제 기본이 켬이므로, log 주행부터 하려면 프로파일 인자를 `log` 로 바꿔 띄워야 한다.
+- 보드에 올리지 않았다(R1: 배포로 다룬다).
+- 켠 뒤의 시뮬 주행을 새로 하지 않았다. 스위치가 달린 구성과 같다는 것까지 확인했다.
+- 로봇 프로파일의 팽창 값(local 0.9 / global 0.55 / scaling 6.0)과 로봇의 elevation 인자(`terrain_forget_s` 0, `use_semantics` · `geom_grid` 켬)로는 새 기능을 켠 채 달린 기록이 없었다(위 ① · ③). 그 뒤 같은 날 낮에 팽창과 `terrain_forget_s` 를 로봇 값으로 한 번 달렸다(18.24. 의미 분할 · `geom_grid` 는 하니스 값 그대로였다).
+- mapping 모드의 규칙은 런치 기본 그대로다.
+- 커밋하지 않았다.
+
+**값을 바꿀 때** (같은 날 질문: "0.6m, 1.5m등 파라미터는 어떻게 튜닝하는 것을 추천하지?")
+
+| 값 | 정해진 방식 | 바꿀 때 보는 것 |
+|---|---|---|
+| `footprint_gate_radius` 0.92 | 계산: 외접 반경 0.877 + 칸 반대각 0.035 (17.3) | 튜닝하지 않는다. footprint 나 칸 크기가 바뀌면 다시 계산한다 |
+| `flight_skirt_foot` 1.2 | 계산: 0.98(외접 0.88 + `entry_margin` 0.10) + 추종 오차 p95 0.12 + 한 칸 (17.21) | 같다 |
+| `flight_skirt` 0.6 | 시험: 옆면 통과 10 → 0 (16.4) | 폭 w 의 띠가 이기는 우회는 약 4·w m 까지다(17.18: NavFn 칸 비용 비가 5 이하). 넓혀도 긴 우회는 막지 못하고 좁은 통로가 막힌다. 옆면 횡단은 계획기의 옆면 벽이 막으므로 올리지 않는다. 계단 옆 통로가 좁아 경로가 끊기는 현장에서만 줄인다. 지표: 옆면을 넘는 계획 수 0 |
+| `ceiling_clear` 1.5 | 측정: 1F 계단 꼭대기의 가짜 표시 83칸이 기록 지면보다 1.69 ~ 3.44 m 높았다(17.36). 사람은 1.0 ~ 1.5 m 덩어리로 기록됐다(17.35) | 아래 한계는 로봇이 봐야 하는 물체의 높이, 위 한계는 그 건물의 가장 낮은 머리 위 구조물이다. 건물마다 위층 계단 꼭대기에서 "기록 지면보다 X m 넘게 높은 칸" 수를 재서 그 사이에 둔다. 합격: 통로 표시 0, 실제 물체 유지(18.5) |
+| `start_relax_radius` 0.6 | 탈출(M5)의 계획기 쪽 짝 (17.7) | 탈출과 함께 본다. 지표: 시작 칸이 막혀 경로가 없던 횟수 |
+| 속도 제한 0.25 · 0.30 m/s | `stairs.yaml` (17.5) | 하한 0.2 m/s 아래로 두지 않는다(18.5: 하한 아래 명령은 하한으로 올라간다). 지표: 계단 · 낙차 근처의 정지 시간 0 |
+| `wall_cross` `log` / `avoid`, `wall_cross_detour_max` 40 | 현장 지도에 따라 | 지표: `avoid` 가 고른 우회 길이(1F 에서는 20 m 대신 54 m) |
+
+먼저 볼 것: 위 값은 모두 시뮬 쪽 값(팽창 local 0.5 · global 1.5 · scaling 3.0, `terrain_forget_s` 30)에서 정해졌다. 로봇 쪽 값(0.9 · 0.55 · 6.0, `terrain_forget_s` 0)에서 같은 과제를 한 번 달려 본 뒤에 값을 만진다. 전역 격자의 비용과 겨루는 `flight_skirt` · `wall_cross` 가 여기에 걸리고, `ceiling_clear` 는 팽창과 무관하다.
+
+순서: 한 번에 한 값만 바꾼다. 하니스에서 같은 과제로 견준다(1F 목표 7개, 무작위 지형 50과제; `nav_live.sh` 는 `EXTRA_ELEV_ARGS` 로 elevation 인자를, `NAV_LIVE_PARAMS_PATCH` 로 Nav2 값을 하나만 바꿔 띄울 수 있다). 로봇에서는 18.5 표의 합격 기준으로 본다.
+
+### 18.24 로봇 쪽 값으로 1F 주행 1회: rb1 (2026-12-24 낮)
+
+18.23 의 "먼저 볼 것"을 한 번 해 본 기록이다(요청: "1회 돌리기"). 1F 지도(`ds1027_1f` · `cur1217d`), 18.21 의 목표 7개(`goals_return2.txt`), 주행 폴더 `nav_live_20261224_115521`(11:55 ~ 12:05).
+
+**달린 구성**
+
+| | n3 · rm1 (12-23, 시뮬 쪽 값) | rb1 (로봇 쪽 값) |
+|---|---|---|
+| Nav2 프로파일: 팽창 local / global / scaling | `haechi_sim`: 0.5 m / 1.5 m / 3.0 | `haechi`: 0.9 m / 0.55 m / 6.0 |
+| 목표 방향 | 맞춘다(`yaw_goal_tolerance` 0.25 rad, `GoalAngleCritic` 켬) | 무시한다(계단 변형 3.14 · 끔, 로봇과 같다) |
+| `terrain_forget_s` | 30 s | 0 (계속 기억) |
+| 그 밖의 elevation 인자 | 하니스 값(`body_filter` true, 몸 여유 0.3 m, 의미 분할 · `geom_grid` 끔) | 같다. 로봇 값(false, 0.10 m, 켬)으로 바꾸지 않았다 |
+
+요청 범위는 팽창과 `terrain_forget_s` 였다. 목표 방향은 Nav2 값이 로봇의 최종 값과 같아지도록 내가 함께 맞췄다. 그래서 기준 주행과 다른 것이 세 가지다.
+
+하니스에 넣은 것: `nav_live.sh` 의 `NAV_LIVE_NAV2_PROFILE`(기본 `haechi_sim`. `haechi` 를 주면 로봇 프로파일의 nav2 구역으로 띄운다). 시작 줄에 프로파일 이름과 `EXTRA_ELEV_ARGS` 를 찍는다. 바꾸기 전 파일은 `~/data/harness_backup_20261224/nav_live.sh.before_nav2_profile`.
+
+띄운 값 확인: `services.log` 의 덮어쓰기 줄(`ObstaclesCritic.inflation_radius=0.9 cost_scaling_factor=6.0`, global 0.55, local 0.9), 주행 중 `ros2 param get`(`/terrain_global_node forget_s` 0.0 · `lethal_forget_s` 30.0, local 팽창 0.9, global 0.55, `yaw_goal_tolerance` 3.14). 주행에 쓴 `nav2_params.yaml` 을 rm1 것과 견주면 목표 방향 두 키, 코드 기본값이 명시된 18 키(18.23 의 하니스 변경), rm1 쪽의 선언되지 않아 무시되는 두 키(`level_topic` · `plain_planner`)만 다르다.
+
+**결과** (n3 · rm1 은 같은 설정을 두 번 달린 것이다. n3 은 층 판단을 지우기 전 코드, 18.22)
+
+| | n3 | rm1 | rb1 |
+|---|---|---|---|
+| 도착 | 7 / 7 | 7 / 7 | 7 / 7 |
+| 시간 · 거리 | 457.8 s · 135.4 m | 466.2 s · 137.1 m | 441.4 s · 131.2 m |
+| 구간별 시간 (s) | 78.6 · 74.6 · 68.8 · 35.0 · 67.5 · 59.6 · 73.7 | 79.9 · 74.1 · 67.3 · 35.7 · 77.3 · 60.5 · 71.4 | 71.4 · 69.3 · 62.6 · 37.4 · 80.2 · 54.2 · 66.3 |
+| 도착 오차 (m) | 0.05 · 0.01 · 0.04 · 0.29 · 0.04 · 0.07 · 0.04 | 0.21 · 0.04 · 0.05 · 0.33 · 0.04 · 0.05 · 0.08 | 0.27 · 0.34 · 0.30 · 0.34 · 0.25 · 0.06 · 0.31 |
+| 2초 이상 정지(참값, 반경 0.05 m) | 없음 | 없음 | 없음 |
+| 후진 | 28.8 s | 35.2 s | 33.7 s |
+| 복구 동작 · no progress · patience · fail-safe | 0 | 0 | 0 |
+| flight 통과 | 18회, 가장자리 여유 최소 0.67 m, 축에서 벗어난 각 최대 36.5° | 18회, 0.67 m, 41.5° | 18회, 0.62 m, 51.3° |
+| 계획이 flight 옆면을 넘은 횟수 | 0 / 762 | 0 / 775 | 0 / 725 |
+| 계단 밖에서 몸과 벽의 거리: 최소 / p5 / 중앙값 | 0.28 / 0.49 / 1.48 m | 0.28 / 0.49 / 1.50 m | 0.38 / 0.47 / 1.49 m |
+| `Optimizer fail to compute path` | 9 | 0 | 2 |
+| 계획 실패(`failed to generate a valid path`) | 0 | 0 | 3 (아래 사건) |
+| `Planner loop missed` | 2 | 2 | 10 |
+| collision monitor 정지 줄 | 12 | 14 | 5 |
+| `wall_cross` 기록 줄 | 5 | 6 | 16 |
+| `blocked_flight` 기록 줄 | 83 | 86 | 82, 그중 1번이 "경로 없음" |
+
+읽는 법.
+
+- 세 번 모두 도착했다. 로봇 쪽 값에서도 이 과제는 달린다는 것까지다. 구성마다 1 ~ 2회라 어느 쪽이 낫다고 말할 근거는 아니다.
+- 시간이 rm1 보다 24.8 s 짧다. 둘째 · 셋째 · 일곱째 구간은 도착 오차가 0.04 ~ 0.08 m 에서 0.30 ~ 0.34 m 로 커지면서 4.7 ~ 5.1 s 씩 짧아졌다: 목표에서 방향을 맞추지 않으니 `xy_goal_tolerance` 0.3 m 에 들면 끝난다. 첫째 · 여섯째 구간은 도착 오차가 비슷한데도 8.5 s · 6.3 s 짧고, 그 까닭은 보지 않았다. 같은 설정끼리도 flight 2 를 내려가는 한 구간에서 10 s 가 갈렸으므로(18.22: 20.2 s 와 30.2 s, 이번은 28.8 s 와 14.7 s) 팽창의 효과로 나눠 말할 수 없다.
+- 벽까지 거리의 최소가 0.28 m 에서 0.38 m 로 늘었고 p5(0.49 → 0.47 m)와 중앙값(1.50 → 1.49 m)은 거의 같다. 시뮬 프로파일을 만든 까닭(2026-10-29, 로봇 프로파일에서 0.14 ~ 0.26 m, 몸이 벽에 닿음)은 이번 주행에서 다시 나오지 않았다. 그때와 재는 방법이 같은지는 확인하지 않았다.
+
+벽까지 거리는 이번에 넣은 집계다(시뮬 프로파일의 근거가 벽 거리라서 넣었다). 정의: 몸 직사각형(base_link 앞 0.54 m · 뒤 0.76 m · 반폭 0.28 m, 자세는 SLAM 위치를 base_link 로 옮긴 것)에서 2D 지도(`map.pgm`)의 벽 칸까지 거리. 20칸 이하의 낱 조각(열린 바닥에 찍힌 점들)과 등록 flight 둘레 0.3 m 는 뺐고, 움직이는 동안(0.03 m/s 초과)만 셌다.
+
+**계단 참에서 "경로 없음" 1회** (다섯 번째 구간, 기록 시각 330 s, 오른쪽 계단의 flight 2 와 1 사이 참)
+
+| 시각 | 일어난 일 |
+|---|---|
+| −3 s | 아래 flight(등록 1번) 위 장애물 칸(`/terrain/flight_obstacles`)이 21칸에서 100칸으로 늘었다. 그중 40칸이 로봇이 내려갈 줄에 있다 |
+| −1.5 s, −0.8 s | 계획이 8.3 m 에서 49.3 m 로 바뀌었다(다른 계단으로 도는 길). `wall_cross` 는 log 라 그 계획을 그대로 냈다 |
+| −1.6 ~ 0 s | NavFn 이 `Failed to create a plan from potential` 을 네 번 냈고, 마지막에 `blocked_flight: stop` 이 "obstacle on flight …: answering no path" 를 냈다. BT 가 두 costmap 을 비웠다 |
+| −1.1 s | `stairs_reclear` 가 높이 0.64 m 를 내려온 것을 보고 `forget_map` 을 불렀다(15번째) |
+| +0.8 s | 계획이 8.2 m 로 돌아왔다. 장애물 칸은 20칸 |
+
+그동안 로봇은 3초에 0.14 m 를 움직였다. 참 둘레 0.35 m 안에 머문 시간은 5.4 s 로, 같은 참을 지난 다른 다섯 번(n3 · rm1 의 네 번과 rb1 의 일곱 번째 구간)은 2.6 ~ 3.2 s 였다. 그 다섯 번은 장애물 칸이 13 ~ 35칸에서 변하지 않았고 긴 계획도 없었다.
+
+- 시뮬 세계에 그 flight 위 물체는 없다. 늘어난 80칸은 가짜 표시다. 어디서 온 표시인지는 확인하지 않았다(`forget_map` 과 시각이 가깝다는 것까지).
+- 로봇 쪽 값과 관계가 있는지 알 수 없다. 여섯 번 중 한 번이고 그 한 번이 rb1 이다.
+- `blocked_flight: stop` 은 적힌 대로 움직였다: 장애물을 둔 채로는 벽을 넘지 않는 길이 없고 flight 를 열면 있으므로 "경로 없음". 가짜 표시에도 선다는 것, 1초 안에 풀렸다는 것이 이번에 본 것이다.
+
+집계와 스크립트: `~/data/guard_envs/onef_robotvals_20261224/`(`run_rb1.sh`, `tour_rb1.log`, `analyze_rb1.out`, `compare_runs.py` · `compare_rm1_rb1.out`, `wall_clearance.py` · `wall_clearance.out`, `episode.py`, `landing_marks.py`).
+
+**하지 않은 것**
+
+- 1회다. 다시 돌리지 않았다.
+- 로봇의 `body_filter` · 몸 여유 · 의미 분할 · `geom_grid` 값으로는 달리지 않았다.
+- 실기 주행이 아니다.
+
+같은 날 오후 사용자가 방향을 정했다: 시뮬에서 쓴 값을 로봇의 기준으로 삼는다(18.25). rb1 은 로봇이 전에 쓰던 값의 기록으로 남는다.
+
+### 18.25 시뮬에서 달린 값을 로봇의 기준으로, 튜닝 값은 프로파일로 (2026-12-24 오후)
+
+**요청 (사용자, 2026-12-24)**: "1. 일단 시뮬에서 사용한 값을 로봇에 적용하는 것을 기본적인 토대로 진행 2. 그러면서 현실에서 직접 튜닝해야하는 항목들은 따로 정리 3. 튜닝 항목들은 navi_lidar의 profile로 이관 4. 각 튜닝 파라미터 및 스위치의 경우 정리하여 md파일로 작성". 범위를 묻자 "다른 사항들 전부 다"(18.23 의 "다른 것" 셋을 모두 시뮬 값으로). 두 값은 설명을 들은 뒤 따로 정했다: 도착 방향 "0.25(맞춤)", 잊는 시간 "30초(시뮬과 동일하게)".
+
+**바꾼 값**: elevation 을 쓸 때의 haechi 만 바뀐다. `elevation:=false` 는 `nav2:` 절의 0.90 · 0.55 m · 6.0 그대로이고, 다른 로봇과 이 저장소의 런치 기본값도 그대로다.
+
+| 값 | 전 | 후 | NAVI `haechi.yaml` 의 자리 |
+|---|---|---|---|
+| local costmap · MPPI `ObstaclesCritic` 팽창 반경 | 0.90 m | 0.50 m | `elevation.nav2` |
+| global costmap 팽창 반경 | 0.55 m | 1.50 m | `elevation.nav2` |
+| `cost_scaling_factor` (local · global · 제어기) | 6.0 | 3.0 | `elevation.nav2` |
+| 도착 방향: `yaw_goal_tolerance` · `GoalAngleCritic` | 3.14 rad · 끔 | 0.25 rad · 켬 | `elevation.goal_yaw_tolerance_rad` |
+| `terrain_forget_s` | 0 (계속 기억) | 30 s | `elevation.localization_params` |
+| `body_margin_grid` | 0.10 m | 0.30 m | `elevation.localization_params` |
+| `body_filter` · `use_semantics` · `geom_grid` | 끔 · 켬 · 켬 | 켬 · 끔 · 끔 | `elevation.localization_params` |
+
+- 주행에 닿는 하니스 값 가운데 옮기지 않은 것은 `body_margin:=0.3`(매퍼의 몸 상자 여유) 하나다. 매퍼는 프로파일의 몸 다각형을 받으면 상자를 그 다각형의 범위로 바꾸므로(`elevation_mapping_node.py` 152 ~ 160) 이 여유는 시뮬에서도 로봇에서도 쓰이지 않는다. 시뮬 시계, 시뮬레이터 실행 옵션, 기계마다 다른 경로는 튜닝 문서 6장의 표에 있다.
+- 18.23 에서 `localization_args` 글에 적었던 규칙 스위치와 값, Nav2 쪽 스위치(`LaneAlignCritic.enabled`, `escape_enabled`, `start_relax_radius`, `level_route.enabled` · `blocked_flight` · `wall_cross`, `xy_goal_tolerance`)도 같은 값으로 프로파일 키가 됐다. 실기에서 조정할 곳은 `haechi.yaml` 하나다.
+- 알고 받아들인 것 둘(사용자 결정): `terrain_forget_s` 30 s 는 등록 계단 둘레 1 m 의 막힌 칸을 남기던 예외(`terrain_lethal_forget_s`, 17.19)를 덮는다. 도착 방향을 맞추며 달린 시뮬 목표 7개는 모두 등록 계단에서 2.6 m 넘게 떨어져 있었다.
+
+**구조**
+
+- `elevation.localization_params`(17개): NAVI `elevation_profile.py` 가 이름 · 형 · 범위를 검사해 `localization_args` 뒤에 `이름:=값` 으로 붙인다. 오케스트레이터는 그 글을 그대로 쓰므로 바뀌지 않았다.
+- `elevation.nav2`: NAVI `nav2.launch.py` 가 프로파일 `nav2:` 위에 덮어 RewrittenYaml 에 넘긴다. 검사와 변환은 새 모듈 `nav2_rewrites.py`. `params_file:=` 를 직접 주면 덮지 않는다.
+- 이 저장소: `haechi_nav.launch.py` 가 `terrain_forget_s` · `body_margin_grid` · `flight_limit` · `drop_limit` · `obstacle_onset_far_s` · `obstacle_tol_min` 을 선언하고 `haechi.launch.py` 로 넘긴다. 뒤의 넷은 `haechi.launch.py` 에도 새로 생겼다(빈 글 = `stairs.yaml` 의 값).
+- 튜닝 문서: NAVI `navi_lidar/docs/haechi_terrain_tuning.md`. 실기에서 먼저 볼 것(실기에 올리기 전에 더할 시험 여덟 가지 포함), 스위치, 실기에서 맞출 값(뜻 · 지금 값 · 조정법 · 받는 범위), 건드리지 않는 값과 까닭, 시뮬과 남은 차이, 바꾸는 순서, 옛 값으로 되돌리기, 기동 에러 풀이. 문서의 "지금 값"이 프로파일과 다르면 시험이 실패한다.
+
+**기동 때 멈추는 검사** (프로파일에 잘못 적으면 로봇이 움직이기 전에 에러)
+
+- 값 하나: 모르는 이름, 형, 받는 범위 밖(권장 범위가 아니라 cm 로 적은 팽창 150 같은 값을 거르는 울타리다), Nav2 params 에 없는 키, 여러 곳에 있는 잎 키, 0 이면 기능이 꺼지는 값(`cost_scaling_factor` · `xy_goal_tolerance` · `collision_cost` · `critical_weight`), 원래 음수인 자리의 양수, `elevation.nav2` 에 적은 몸 · 정지 · 명령 하한 키.
+- 짝: 제어기 팽창 = local 팽창(반경 · scaling), 팽창 ≥ 내접 반경, local 팽창이 외접 반경보다 짧으면 footprint 게이트의 반경과 간격(`footprint_gate_stride`), `ObstaclesCritic` 의 `enabled` · `consider_footprint` · `cost_power`, 도착 방향을 맞추면 `LaneAlignCritic` 켬, `speed_limit` 을 켜면 두 제한을 명령 하한보다 크게 적음, `body_margin_grid` 가 0.10 m 보다 크면 `body_wall` 켬. Nav2 쪽의 짝 검사는 `params_file:=` 를 직접 주면 하지 않는다.
+- 문서 규칙으로만 둔 짝 하나: `flight_skirt` 0 또는 `level_route.enabled` 끔 + `terrain_forget_s` > 0. 계단 옆면을 막던 기억이 30 s 뒤에 사라져 계획이 옆면을 넘을 수 있다. 가까이 가면 로컬 격자와 낙차 규칙이 그 면을 다시 막으므로 결과는 나쁜 계획과 재계획이다. 살아 있는 인지를 없애는 조합이 아니라서 기동은 막지 않았다.
+
+**확인한 것** (PC. 로봇 · 시뮬레이터 없이)
+
+| 확인 | 결과 |
+|---|---|
+| NAVI `navi_lidar` 단위 시험 | 108건 통과 |
+| 이 저장소 단위 시험 | 257건 통과, 1건 건너뜀 (전과 같다) |
+| 시험이 값을 실제로 보는지 (일부러 틀리게 한 사본) | 프로파일 값을 문서와 같이 바꾸면 통과, 정지 여유만 바꾸면 2건 실패. `flight_limit` ↔ `drop_limit`, 잊기 두 값의 전달을 맞바꾸면 실패. 팽창 · 도착 방향 검사를 빼면 실패 |
+| 로봇 방식 Nav2 기동 2회 (15:04, 16:01. `nav2.launch.py robot:=haechi`, 격리 도메인, 가짜 TF 와 빈 격자) | 에러 없이 active, 계획 1회 성공. 런치가 만든 최종 params 307 키 가운데 작업 전과 다른 것은 여덟(팽창 반경 셋, scaling 셋, `yaw_goal_tolerance`, `GoalAngleCritic.enabled`). 노드에서 읽은 값(도착 방향 0.25, `GoalAngleCritic` 켬, 게이트 0.92 · 간격 4, 명령 하한 [0.2, 0.4])도 그 파일과 같다 |
+| 16:01 뒤에 고친 코드 (주석, 경계 경우 둘, 몸 여유 짝 검사) | 노드를 띄우지 않고 견줬다: 런치가 만드는 최종 params 가 16:01 의 것과 같고(BT 임시 파일 이름과, 기동 스크립트가 넘긴 지도 파일 경로 제외), 프로파일이 내는 elevation 인자 18개가 15:17 의 명령과 같다(지도 경로 둘은 오케스트레이터가 채운다) |
+| 오케스트레이터와 같은 명령으로 elevation 기동 (15:17, 센서 입력 없음) | 노드의 파라미터가 프로파일의 17개 값과 같다 |
+| 작업 전 코드(커밋된 판 + 13:09 의 변경분)와 지금 코드로 만든 Nav2 최종 params (17:13, 노드 없이) | b2 · go2 · guard · guard_dev · lite3 · x30 은 elevation 을 켜든 끄든 같다. haechi 는 elevation 을 끄면 같고, 켜면 위의 여덟 값만 다르다 |
+| 시뮬 하니스 기본 구성(rm1 을 달린 구성)과 대조 | Nav2 최종 값이 같다(BT 파일 경로 제외). 마지막 코드 수정 뒤(17:13) 하니스의 순서대로 다시 만든 설정 파일도 같다. rm1 이 실제로 쓴 파일과의 차이는 18.23 에 적은 그대로다(선언되지 않은 키 둘, 코드 기본값과 같은 값이 명시된 18 키). elevation 인자 52개에서 다른 것은 `body_margin`(효과 없음), 하니스만 넘기는 `gait`(런치에 없는 인자), 기계마다 다른 경로 둘, 그리고 하니스는 비워 `stairs.yaml` 의 값을 쓰고 로봇은 같은 숫자를 적어 보내는 넷(`flight_limit` · `drop_limit` · `obstacle_onset_far_s` · `obstacle_tol_min`) |
+
+**검토와 처리**
+
+- qa: 높음 0건, 중간 2건, 낮음 8건. 중간 둘을 고쳤다. ① 시험이 프로파일의 지금 값을 숫자로 다시 적고 있어, 튜닝 문서대로 프로파일과 문서를 같이 고쳐도 시험이 실패했다 → 기대값을 프로파일에서 읽고, 바뀌면 안 되는 안전 값만 숫자로 남겼다. ② 팽창 짝 검사가 `ObstaclesCritic` 의 `enabled` · `consider_footprint` 를 보지 않았다 → 검사에 넣었다. 낮음은 일곱을 고쳤다: 전체 경로로만 적은 `footprint`(앞 연장과 정지 구역이 말없이 빠졌다), 원래 음수인 자리의 양수, `params_file:=` 를 줄 때도 프로파일 키를 엄격히 본다는 설명, 안 닫힌 따옴표, `speed_limit` 을 켠 채 빠진 제한, 런치 인자가 맞는 노드 파라미터로 가는지 보는 시험, 두 번 적힌 3.14. 하나는 두었다: 제어기가 둘 이상일 때 제어기마다 `GoalAngleCritic` 을 보는 검사(모든 params 가 `FollowPath` 하나다). "시험이 없는 것"으로 적힌 셋 가운데 `consider_footprint` 는 시험을 더했고 둘은 두었다: `stairs: false` + elevation 조합(그런 프로파일이 없다), 시뮬 프로파일(저장소 밖이라 한 번 돌려 통과를 보았다).
+- 안전 검토(코드를 읽어 추적한 것이고 시뮬 · 실기로 재현하지는 않았다): **`배포 불가` 1건**, 아래 "몸 뒤쪽 띠". 나머지는 통과이거나 권고였다. 권고한 검사(`consider_footprint` · `footprint_gate_stride` · `enabled` · `collision_cost`, 길이의 상한)는 넣었고, 운영자가 알아야 할 것(도착 회전, 보드 부하, 오래된 스캔, 계단 가까운 목표, 높이로는 평평한 위험 바닥)은 튜닝 문서의 경고와 "실기에 올리기 전에 더할 시험"으로 옮겼다.
+- 안전 재검토(고친 부분만, 1회): 새 `배포 불가` 는 없다. 지적을 코드와 대조해 받아들였다: 계단 끝 목표 거리의 근거가 틀렸다(아래), "회전을 막는다"는 표현이 과하다(`LaneAlignCritic` 은 벌점이지 금지가 아니다), 정지 구역의 뒤쪽은 스캔이 잘라내 보지 못한다, 검사의 구멍 다섯(`critical_weight` 0, `cost_power` 0, cm 로 적은 `escape_depth_tol` · `start_relax_radius`, 글로 적은 `speed_limit:=true`, 도착 방향을 맞추는데 꺼진 `LaneAlignCritic`). 판정은 "(가) 수락 시 해제 가능"이다.
+
+**몸 뒤쪽 띠 (`배포 불가` 의 내용)** — 코드를 읽어 추적한 것이고, 시뮬이나 실기로 재현한 것은 아니다.
+
+- `terrain_grid_node` `clearBody` 는 몸 다각형을 앞 · 옆으로 `body_margin`, 뒤로 `body_margin` + `body_tail`(0.40 m) 늘린 안을 빈 칸으로 만든다. `body_wall` 이 벽을 남기는 곳은 앞 · 옆 여유뿐이고, 몸 뒤끝 뒤의 블록은 이어진 벽도 지운다. `body_margin_grid` 0.10 → 0.30 m 로 그 블록이 폭 0.76 × 깊이 0.50 m 에서 폭 1.16 × 깊이 0.70 m 가 됐다. 비운 칸은 전역 격자에도 0 으로 들어가 `/map` 의 벽을 낮춘다(17.28).
+- NAVI 는 스캔에서 정후방 ±45°를 잘라낸다(`blanking.scan_rear_half_angle_deg`). 정지 구역의 뒤쪽은 모두 그 안이다.
+- S1 (뒤): 꼬리 뒤 0.5 ~ 0.7 m 의 벽 · 사람이 격자에서 지워지고 스캔에도 없다. 로봇은 뒤로 0.2 m/s 까지 걷는다.
+- S2 (옆, 도착 회전): 뒤 옆구리에서 0.18 m 떨어진 가는 기둥이 격자와 스캔에서 빠지고, 도착해서 방향을 맞추려 약 15° 돌면 꼬리 모서리가 닿는다. 옆 여유에서 남는 것은 밖으로 8칸 이상 이어진 벽뿐이다. 도착 방향을 맞추게 되어 모든 목표에 회전이 생겼다.
+- 옛 값(깊이 0.50 m)에도 같은 사각이 있었다. 이번 변경은 그것을 넓혔다.
+- 18.12 의 사용자 판단("뒤쪽은 elevation local costmap 에 이미 있는 곳이므로 그 지도를 믿고 후진한다")은 여유 0.10 + 꼬리 0.40 m 일 때의 것이고, 이 블록 안에서는 이미 본 벽도 지워진다는 점은 그때 다루지 않았다. 그 답을 0.70 m 에 그대로 쓰지 않는다.
+- 0.30 을 고른 까닭은 시뮬이다: 0.10 에서는 1F 의 몸 옆 띠가 7 ~ 17 % 미지 칸이 되어 계단 과제가 모두 중단됐다(하니스 `mode_up.sh` 주석, 2026-11-03). 시뮬 로봇에는 자기 몸에 맞는 점이 없어, 몸 둘레와 뒤를 비우는 본래 목적(자기 다리에 맞은 점 지우기)은 시뮬로 확인되지 않는다.
+- 검토가 낸 길 셋: (가) 값을 그대로 두고, 사용자가 세 가지(뒤 0.70 m 는 벽 · 사람이 지형 격자와 스캔 정지에 안 보인다, 도착 회전 때 꼬리 옆의 가는 물체도 같다, 18.12 의 근거는 이 블록에 맞지 않는다)를 알고 받아들인다. (나) `body_tail` 을 0.20 으로 줄여 뒤 깊이만 0.50 m 로 되돌린다. S2 는 남고, 달려 본 적 없는 값이다. (다) `body_margin_grid` 를 0.10 으로 되돌린다. 시뮬 1F 계단 과제가 모두 중단된 값이다.
+- **사용자 결정 (2026-12-24): "뒤쪽 사각은 차후에 원인 제거 예정."** 값(0.30)은 그대로 두고 dev 에 올린다. 원인(몸 뒤 블록에서는 이어진 벽도 지우는 것, 위 첫 항목)을 없앨 때까지 이 띠는 알려진 사각으로 남고, 판정 `배포 불가` 도 그때까지 그대로다.
+
+**이 작업이 적었다가 고친 것**
+
+- 계단 끝에서 목표까지의 거리 규칙: 0.9 m(대화) → 1.0 m(문서 초안) → 1.3 m(안전 검토의 권고) → **1.5 m**(재검토). 1.3 은 0.98 m(외접 반경 0.877 + `entry_margin` 0.10, `LaneAlignCritic` 이 제자리 회전에 벌점을 주는 거리)에 `xy_goal_tolerance` 0.3 을 더한 값인데, 방향 맞추기는 목표 0.5 m 앞에서 시작한다(`GoalAngleCritic.threshold_to_consider`, `goal_angle_critic.cpp` 27 · 38 ~ 39). 0.98 + 0.5 = 1.48 m.
+- collision monitor 는 0.3 s 보다 오래된 스캔이나 한 번도 오지 않은 스캔을 정지로 다루지 않는다. 버리고 "장애물 없음"으로 본다(`source.cpp` 77 ~ 93, `scan.cpp` 71 ~ 76). navi_nav2 yaml 두 곳과 NAVI `elevation_profile.py` 의 주석이 "정지한다"고 적고 있어 고쳤다. 동작은 전부터 그랬다.
+- "런치가 선언하지 않은 인자는 버려진다"는 반만 맞다. 작은 런치 두 개로 확인했다(Humble): 어느 런치도 선언하지 않은 이름은 에러 없이 버려지고, 포함된 런치만 선언한 이름은 명령줄 값이 닿는다. 그래서 옛 `haechi_nav.launch.py` 로도 `terrain_forget_s` · `body_margin_grid` 는 닿았고, 버려지던 것은 나머지 넷이다(`stairs.yaml` 의 값이 같아 결과는 같다). 변경 기록 세 곳과 튜닝 문서 7장을 고쳤다.
+- `body_wall` 끔 + 넓은 몸 여유를 문서 규칙으로만 두려 했으나 17.28 의 "벽을 184 s 밂"이 바로 그 조합이라 기동 검사로 넣었다.
+
+**하지 않은 것, 확인하지 못한 것**
+
+- 새 시뮬 주행은 없다. 로봇의 최종 값이 rm1 을 달린 구성과 같다는 대조까지다. 남은 차이는 튜닝 문서 6장.
+- NAVI 의 오케스트레이터(`mode_orchestrator.py`)를 돌리지는 않았다. 그 코드가 명령을 만드는 방식을 따라 만든 명령으로 elevation 을 띄웠다.
+- 지도 작성 모드는 범위 밖이라 보지 않았다. `elevation.nav2` 와 도착 방향은 그 모드의 Nav2 에도 적용된다(튜닝 문서 6장 5번).
+- 보드와 실기에 올리지 않았다. 보드의 부하(global 팽창 1.50 m 에서 costmap 갱신 주기), 실기의 도착 회전 · 후진 · 잊기는 본 적이 없다. 실기 전 시험 여덟 가지는 한 것이 없다. 이 브랜치는 그대로 "실제 로봇 사용 불가(R1)"다.
+- rb1 의 계단참 "경로 없음" 1회(18.24)의 원인은 그대로 모른다.
+
+**작업 중 사건**
+
+- qa 서브에이전트가 상대 경로를 잘못 써서 작업 폴더(`~/navi_ws/src`)에 `e.py` 를 만들고, 같은 명령에서 `rm -rf t` 를 그 폴더에서 실행했다. `e.py` 는 스스로 지웠다. 그 명령이 지울 수 있는 것은 그 폴더 바로 아래의 `t` 라는 항목뿐이다. 지워지거나 바뀐 것은 찾지 못했다(폴더 일곱이 그대로이고, qa 는 폴더의 수정 시각으로 같은 판단을 냈다).
+
+확인 자료: `~/data/harness_backup_20261224/allon_check/`(`robot_bringup_check.sh` · `robot_bringup_after_council.out.txt` · `robot_bringup_after_recheck.out.txt`, `elev_bringup_check.sh` · `elev_bringup_after_council.out.txt`, `elev_args_diff.py` · `elev_args_diff_after_council.out.txt`, `council/` 에 qa · 안전 검토 · 재검토 보고 원문과 시험을 일부러 틀리게 한 스크립트, 최종 값 대조 스크립트와 출력, 로봇 7종 · 하니스 대조 스크립트와 출력 `robots_and_harness.out.txt`).

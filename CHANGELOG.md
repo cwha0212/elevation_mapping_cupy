@@ -8,199 +8,207 @@ haechi 포크(elevation_mapping_cupy)의 주요 변경사항을 기록한다. �
 
 ## [Unreleased]
 
-**낙하 가드 (`drop_guard:=log|true|false`, 기본 `log`).** 0.30 m 이상 떨어지는 모서리(플랫폼 가장자리, 옆이 트인 계단의 측면)를
-찾아 `true` 에서는 `/terrain/local_grid` 에 lethal 로, 확정되면 `/terrain/global_grid` 에 벽(100)으로 넣는다. `log` 는 계산과 진단
-토픽(`/terrain/drop_grid`, `/terrain/drop_memory`)만 내고 costmap 은 건드리지 않는다. `false` 는 v0.3.2 와 같은 경로다. 설계와
-구현 중 바뀐 점, 남은 위험은 `docs/design.md`(특히 16절). 같은 구간의 층 건너기 대책(17장)은 Nav2 포크 `navi_nav2` chang_feature와 짝이다(새 기능은 기본 꺼짐).
-NAVI 는 한 곳이 짝이다: haechi 의 명령 하한(0.2 m/s · 0.4 rad/s, 후진 한도 -0.2)을 Nav2 yaml 에서 `navi_lidar` 로봇 프로파일
-`elevation.command_floor` 로 옮겼다(NAVI chang_feature, `docs/design.md` 18.11). elevation 쪽 코드는 그대로다.
+**낙차 가드 · 등록 계단 위의 장애물 · 한 목표로 층 건너기 · 경사로 등록.** 새 규칙은 실기 확인 전이라 런치 기본이 `log`(계산과
+진단 토픽만) 또는 꺼짐이다. haechi 에서는 NAVI 로봇 프로파일이 localization 에서 아래 표의 위 여섯을 켠다(소유자 결정
+2026-12-24, 아래 주의). 설계와 시험 기록은 `docs/design.md`: 낙차 가드 1–16장(16장이 3–9장보다 우선), 층 건너기 17장, 커밋
+검토 18장.
 
-**실제 로봇 사용 불가 (안전 검토 R1, 2026-12-22, `docs/design.md` 18.9).** 계단 근처에서 로봇 뒤쪽이 내려가는 계단인 채로
-아래층 목표를 받으면, 시험한 네 구성(기본, 후진 -0.1, LaneAlign 만, 전부 켬) 모두에서 꼭대기 모서리를 뒤끝이 넘거나 계단을
-뒤로 내려가거나 도착하지 못했다(Isaac Sim, 각 1회). 설정으로 막을 방법이 없다. **운영 제한**: 아래층 목표는 로봇이 위층 평지에서
-계단 꼭대기와 2 m 이상 떨어져 있을 때만 준다(2 m 는 추정). 이 브랜치를 보드나 로봇에 올리는 것은 배포로 다룬다.
-후속(같은 날 오후, `docs/design.md` 18.10): 후진 -0.1 주행의 미도착은 후진이 필요해서가 아니라 한도 -0.1 이 하한 0.2 와 맞지 않아
-명령이 0 이 된 것이다. 후진 한도 -0.3 을 시험했으나 꼭대기에서 몸 뒤끝이 모서리를 0.23 m 넘어(-0.2 는 0.05 m, 후진 없음은 넘지 않음)
-사용자 결정으로 -0.2 를 유지한다.
+| 런치 인자 (`haechi_nav.launch.py`) | 기본 | 뜻 | 설계 |
+|---|---|---|---|
+| `drop_guard` | `log` | `true`: 0.30 m 이상 낙차 모서리를 두 지형 격자에 넣는다. `log`: 진단 토픽만. `false`: v0.3.2 와 같은 경로 | 16 |
+| `stairs_obstacle` | `log` | `true`: 등록 flight 위의 장애물을 lethal 로. `log`: `/terrain/flight_obstacles` 와 로그만. `false`: 끔 | 17.27 |
+| `speed_limit` | `log` | `true`: `/speed_limit` 발행. `log`: `/terrain/speed_limit_state` 만. `false`: 노드 없음 | 17.5 |
+| `body_wall` | `false` | 몸 둘레 여유 밖으로 이어지는 벽은 지우지 않는다 | 17.28 |
+| `ceiling_clear` | `0.0` | 기록된 지면보다 이만큼[m] 넘게 높은 점을 버린다. 0 = 끔 | 17.36 |
+| `flight_skirt` | `0.0` | 전역 격자에서 flight 옆 비용 띠의 폭[m]. 0 = 끔 | 16.4 |
+| `flight_skirt_foot` | `1.2` | 그 띠가 발치 선 앞으로 이어지는 길이[m]. `flight_skirt` 가 0 이면 영향 없음 | 17.21 |
+| `terrain_lethal_forget_s` | `30.0` | 전역 격자의 lethal 을 잊는 시간[s]. **기본 켜짐**, 0 = 이전 동작 | 17.19 |
+
+세 모드 스위치는 `true` · `log` · `false` 가 아닌 값을 `true` 로 본다. `drop_guard` 와 `speed_limit` 은 그때 경고를 남기고
+`stairs_obstacle` 은 남기지 않는다.
+
+**스위치를 건드리지 않아도 v0.3.2 와 달라지는 것** (상세는 Changed · Fixed): 전역 격자 lethal 30 s 잊기, GridMap stamp 의 뜻,
+몸 아래 평면, 궤적으로 등록된 flight 의 폭(±0.41 m, 이미 있는 지도에도), `map_terrain` 병합 규칙, 지도 로더 경합 수정. 경사로
+등록(`ramps: true`)과 높이 기록은 다시 매핑할 때 적용된다.
+
+### 짝 버전
+
+- **navi_nav2 chang_feature**: flight 경로 계획기 `nav2_level_route_planner`, MPPI `LaneAlignCritic` · footprint 게이트 · 탈출
+  (`nav2_params_elevation.yaml` 에서 2026-12-24 부터 켬), 명령 · 감속 하한(yaml 은 끔, haechi 프로파일이 넣음).
+  이 저장소가 내는 `/terrain/flight_gates` · `/speed_limit` 을 읽는다. 그쪽 변경은 아래 "짝 변경".
+- **NAVI chang_feature**: haechi 의 명령 하한(0.2 m/s · 0.4 rad/s)과 후진 한도 -0.2 를 Nav2 yaml 이 아니라 `navi_lidar` 로봇
+  프로파일 `elevation.command_floor` 가 넣는다(`docs/design.md` 18.11). elevation 쪽 코드는 그대로다. 이 저장소가 새로 쓰는
+  `terrain_height.npz` 는 NAVI 의 mapping discard 목록에 넣었다(NAVI `[Unreleased]` Fixed). 그 수정이 없는 NAVI 에서는 폐기한
+  지도 폴더에 이 파일이 남는다. 2026-12-24 부터 프로파일 `elevation.localization_params` 가 `haechi_nav.launch.py` 의 새 인자
+  여섯(아래 Added)을 넘긴다. 이 저장소가 그 전 버전이면 그 가운데 넷(`flight_limit` · `drop_limit` · `obstacle_onset_far_s` ·
+  `obstacle_tol_min`)을 에러 없이 버리고 `stairs.yaml` 의 값을 쓴다(지금은 같은 값). `terrain_forget_s` · `body_margin_grid` 는
+  `haechi.launch.py` 가 전부터 선언해 그대로 닿는다.
+
+### 주의
+
+- **실제 로봇 사용 불가 (안전 검토 R1, 2026-12-22, `docs/design.md` 18.9).** 계단 근처에서 로봇 뒤쪽이 내려가는 계단인 채로
+  아래층 목표를 받으면, 시험한 네 구성(기본, 후진 -0.1, LaneAlign 만, 전부 켬) 모두에서 꼭대기 모서리를 뒤끝이 넘거나 계단을
+  뒤로 내려가거나 도착하지 못했다(Isaac Sim, 각 1회). 설정으로 막을 방법이 없다. **운영 제한**: 아래층 목표는 로봇이 위층
+  평지에서 계단 꼭대기와 2 m 이상 떨어져 있을 때만 준다(2 m 는 추정). 이 브랜치를 보드나 로봇에 올리는 것은 배포로 다룬다.
+  2026-12-24 에 haechi 기본을 "전부 켬"으로 바꾼 뒤에도 이 항목과 운영 제한은 그대로다.
+- **haechi 는 새 규칙을 기본으로 켠다 (소유자 결정 2026-12-24, `docs/design.md` 18.23).** NAVI 프로파일 `haechi.yaml` 의
+  `elevation.localization_params` 가 `drop_guard` · `stairs_obstacle` · `speed_limit` · `body_wall` 을 켜고 `flight_skirt` 0.6,
+  `ceiling_clear` 1.5 를 넘기고, navi_nav2 `nav2_params_elevation.yaml` 이 계단 계획기 · `LaneAlignCritic` · footprint 게이트 ·
+  탈출을 켠다. 런치 기본값(`log` · 끔)은 바꾸지 않았고 mapping 모드는 런치 기본 그대로다. 그 전까지는 "실기에서 확인한 뒤
+  켠다"였다. 켠 값은 Isaac Sim 에서 달린 구성 그대로이고 실기 주행 기록은 없다.
+- **haechi 의 나머지 값도 시뮬에서 달린 값으로 맞췄다 (사용자 결정 2026-12-24, `docs/design.md` 18.25).** 18.23 때는 스위치
+  밖의 값 몇이 시뮬과 달랐다. 같은 날 NAVI 프로파일이 그것도 시뮬의 값으로 넘기게 했다: `terrain_forget_s` 0 → 30 s,
+  `body_margin_grid` 0.10 → 0.30 m, `body_filter` 켬, `use_semantics` · `geom_grid` 끔, Nav2 팽창 local 0.9 → 0.5 m · global
+  0.55 → 1.5 m · scaling 6.0 → 3.0, 도착 방향 맞춤(0.25 rad). 이 저장소의 런치 기본값은 그대로다. 값의 뜻과 조정법은 NAVI
+  `navi_lidar/docs/haechi_terrain_tuning.md`.
+- **그 변경의 안전 검토(2026-12-24)는 `배포 불가` 다 (18.25).** `terrain_grid_node` `clearBody` 는 몸 뒤끝에서 `body_margin` +
+  `body_tail`(0.40 m) 안을 벽이어도 늘 빈 칸으로 만든다(`body_wall` 은 앞 · 옆 여유에서만 벽을 남긴다). `body_margin_grid`
+  0.30 m 로 그 띠가 0.50 → 0.70 m 가 됐고, NAVI 는 스캔에서 정후방 ±45°를 잘라낸다. 그 띠 안의 벽 · 사람은 지형 격자에도
+  스캔 정지에도 보이지 않는 채로 로봇이 뒤로 0.2 m/s 까지 걷는다. 아래 "고치지 않은 것" ①의 사용자 판단(뒤쪽 지도를 믿고
+  후진)은 띠가 0.50 m 일 때의 것이다. 원인(`clearBody` 가 몸 뒤에서는 이어진 벽도 지우는 것)은 나중에 없애기로 했다(사용자
+  결정 2026-12-24). 그때까지 알려진 사각으로 남고 판정도 그대로다.
+- **후진 한도는 -0.2 로 둔다 (사용자 결정, `docs/design.md` 18.10).** 후진 -0.1 주행의 미도착은 후진이 필요해서가 아니라 한도
+  -0.1 이 하한 0.2 와 맞지 않아 명령이 0 이 된 것이다. 후진 한도 -0.3 을 시험했으나 꼭대기에서 몸 뒤끝이 모서리를 0.23 m
+  넘었다(-0.2 는 0.05 m, 후진 없음은 넘지 않음).
+- **실기 검증 전**: 아래 규칙의 수치는 Isaac Sim 과 1F bag 지도에서 얻은 것이다. 낙차 가드 · 계단 위 장애물 · 속도 제한은 그래서
+  런치 기본이 `log` 다(haechi 프로파일은 위 항목대로 켠다).
+- **코드 리뷰에서 확인하고 고치지 않은 것 (2026-12-22, `docs/design.md` 18.12).** 이 저장소의 중요 항목 둘은 `drop_guard:=true`
+  의 fail-safe 다: ① 낙차 검출이 멈췄을 때 몸 뒤 약 0.45 m 의 미지 칸이 lethal 이 되지 않는다(`clearBody` 가 먼저 덮는다),
+  ② TF 가 오다가 끊기면 GridMap stamp 가 멈추지 않아 입력 정체 fail-safe 가 걸리지 않는다. 런치 기본 `log` 에서는 둘 다
+  격자를 바꾸지 않는다. haechi 프로파일이 `drop_guard:=true` 로 켜므로(2026-12-24) haechi 에서는 둘 다 해당한다. 사용자
+  판단(18.12): ①은 그대로 둔다(뒤쪽은 이미 지도에 있는 곳이라 그 지도를 믿고 후진), ②는 해당 조건이 생기지 않는다고
+  본다(TF 는 SLAM 이 계속 낸다). 나머지와 navi_nav2 쪽 항목은 18.12 의 표.
 
 ### Added
+
+- **`haechi_nav.launch.py` 가 넘기는 인자 여섯** (2026-12-24, 18.25): `terrain_forget_s`(기본 0.0), `body_margin_grid`(0.10),
+  `flight_limit` · `drop_limit` · `obstacle_onset_far_s` · `obstacle_tol_min`(기본 빈 글 = `stairs.yaml` 의 값 0.30 · 0.25 ·
+  1.0 · 0.0). 앞의 둘은 `haechi.launch.py` 만 선언해 이 런치의 `--show-args` 에 없었다(값은 내려갔다: ROS 2 Humble 은 위
+  런치가 선언하지 않은 인자도 포함된 런치에 전한다). 뒤의 넷은 `stairs.yaml` 에서만 바꿀 수 있었고, 이 이름으로 준 값은 에러 없이
+  버려졌다. 기본값에서는 전과 같은 동작이다. NAVI 프로파일 `elevation.localization_params` 가 이 이름으로 넘긴다.
+
+#### 낙차 가드 (`drop_guard:=log|true|false`, 기본 `log`)
+
+0.30 m 이상 떨어지는 모서리(플랫폼 가장자리, 옆이 트인 계단의 측면)를 찾는다. `true` 에서는 `/terrain/local_grid` 에 lethal 로,
+확정되면 `/terrain/global_grid` 에 벽(100)으로 넣는다. `log` 는 계산과 진단 토픽(`/terrain/drop_grid`, `/terrain/drop_memory`)만
+내고 두 격자에 낙차를 넣지 않는다. 단 `log` 에서도 낙차 메모리가 확정한 칸은 전역 격자의 lethal 잊기에서 빠진다(17.19).
+
 - `plugins/drop_filter.py` (레이어 `drop`): 로봇이 선 면(±0.25 m)의 가장자리에서 8방향으로 걸어, 최근에 본 낮은 셀이나 그림자
   셀의 upper bound 로 0.30 m 이상 낙차를 증명하고 띠(안쪽 0.05 m, 바깥 0.40 m)를 쓴다. 평탄하게 다시 본 셀은 0.0(해제 증거).
   `drivability` 에는 섞지 않는다.
-  센서에서 2.5 m 이상 떨어진 증거는 광선 검사를 거친다(`ray_clearance` 0.15, `ray_min_range` 2.5): 센서에서 그 셀까지의 광선 경로에
-  측정된 지면이 솟아 있으면 버린다. 계단 발치에서 몸이 흔들릴 때 평평한 바닥이 4~10 m² 씩 낙하로 기억되던 문제(`docs/design.md` 16.3).
-- `terrain_grid_node`: `applyDrop`(clearBody·speckle 뒤). Nav2 footprint 안은 절대 lethal 로 만들지 않고, 그 바깥 0.04 m 링은
+  - 센서에서 2.5 m 이상 떨어진 증거는 광선 검사를 거친다(`ray_clearance` 0.15, `ray_min_range` 2.5): 센서에서 그 셀까지의 광선
+    경로에 측정된 지면이 솟아 있으면 버린다. 계단 발치에서 몸이 흔들릴 때 평평한 바닥이 4~10 m² 씩 낙하로 기억되던 문제(16.3).
+  - `reach_height` 1.0 외 `reach_*` (16.4): 로봇 지면이 경사로 이어지는 면(경사로, 그 위 플랫폼)의 가장자리도 본다. 로봇 높이가
+    아닌 가장자리는 센서 2.5 m 안에서만, 테두리 셀만 띠로 쓴다. `reach_height: 0.0` 이면 끔.
+- `terrain_grid_node` `applyDrop`(clearBody · speckle 뒤): Nav2 footprint 안은 절대 lethal 로 만들지 않고, 그 바깥 0.04 m 링은
   최근 5프레임 안에 lethal 이었던 셀만 유지한다. 등록 계단 lane(`/terrain/stairs_lane`) 안의 drop 은 무시한다. fail-safe:
   drop 레이어 없음(unknown lethal), 지도 입력 정체(`drop_input_timeout` 1 s, footprint 밖 전부 lethal), TF 없음(전부 적용).
 - `haechi_terrain/drop_memory.py` + `terrain_global_node`: 2 s 안 5표로 확정, 평탄 재관측 5표로 해제, z 점프 뒤 10 s 확정 보류,
   과거 stamp 무시(확정 셀 유지). 확정 셀만 전역 격자의 100 이 되고 crop 이 로컬로 되돌아온다.
-- `stairs_prior_publisher` `lane_topic`/`lane_margin`/`lane_inset`/`lane_traj_half`, `stairs_raster.flight_footprints`: flight
+  - `drop_far_cost` 89, `drop_judge_radius` 4.0 → 2.0 (`stairs.yaml`; 노드의 기본값은 4.0 그대로, 16.4): 로봇 2 m 밖의 live drop 은 전역 격자에서 벽이 아니라 비용이다(로컬은
+    그대로 lethal). 등록 안 된 경사로를 위에서 내려갈 수 있다.
+- `stairs_prior_publisher` `lane_topic` / `lane_margin` / `lane_inset` / `lane_traj_half`, `stairs_raster.flight_footprints`: flight
   전폭에서 0.05 m 안쪽(trajectory-only flight 는 걸은 선 ±0.41 m 이하), 발치 쪽 1.0 m.
-- `stairs.yaml` `terrain_grid_node.drop_*`, `terrain_global_node` 섹션, `plugin_config.yaml` `drop_filter`.
-- 남은 미도달 수정 (2026-12-11, `docs/design.md` 16.4):
-  - `drop_filter` `reach_height` 1.0 외 `reach_*`: 로봇 지면이 경사로 이어지는 면(경사로, 그 위 플랫폼)의 가장자리도 본다.
-    로봇 높이가 아닌 가장자리는 센서 2.5 m 안에서만, 테두리 셀만 띠로 쓴다. `reach_height: 0.0` 이면 이전과 같다.
-  - `terrain_global_node` `drop_far_cost` 89, `drop_judge_radius` 4.0 → 2.0: 로봇 2 m 밖의 live drop 은 전역 격자에서 벽이 아니라
-    비용이다(로컬은 그대로 lethal). 등록 안 된 경사로를 위에서 내려갈 수 있다.
-- `tests/test_drop_filter.py`(GPU), `tests/test_drop_guard.py`: `cd elevation_mapping_cupy && python3 -m unittest discover -s tests -v`.
-- **등록 계단·경사로 위의 장애물 (`stairs_obstacle:=log|true|false`, 기본 `log`, `docs/design.md` 17.27).** 등록 구간 안은 지금까지
-  무엇이 놓여 있어도 비용 8(통과 가능)이었다(`terrain_grid_node` 가 등록 칸을 무조건 덮어쓰고, `stairs_scan_filter` 가 그 위의 빔을 지운다).
-  - `haechi_terrain/flight_obstacles.py`: live 높이(`/elevation_mapping_node/elevation_map_raw` 의 `elevation` 층)가 등록된 면보다
-    허용값(계단: 한 단 높이 + 0.12 m, 경사로: 기울기 × 0.15 m + 0.12 m)을 넘으면 장애물. 4칸 이상 덩어리만, 2칸 넓혀서 표시한다.
-    안 보이는 동안 30 s 기억하고, 로봇 2.5 m 안에서는 2 s, 그 밖에서는 8 s 연속으로 허용값 안으로 측정되면 지운다.
-  - `stairs_prior_publisher`: `obstacle_*` 파라미터. 표시를 `/terrain/flight_obstacles`(100/0)로 내고, `true` 에서는 계단 prior 의 그 칸을
-    30 으로 바꾼다. `terrain_grid_node` 는 prior 값 20~49 를 lethal 로, `terrain_global_node`(`flight_obstacle_topic`)는 벽(100)으로 넣는다.
-    `log` 는 표시 토픽과 로그만 내고 격자는 그대로다. 계단 지도(`stairs_map`)가 없으면 꺼진다.
-  - 감지 하한은 허용값이다(계단에서 약 0.26~0.30 m 미만의 물건은 못 본다). 시뮬(Isaac `fto201`·`fto202`·`fto208`)에서만 확인했다.
-  - `tests/test_flight_obstacles.py`, `tests/test_global_lethal_forget.py`(전역 격자 4건).
-- `terrain_grid_node` `body_wall_cells` / `body_wall_stairs` (`haechi.launch.py` `body_wall:=true|false`, 기본 `false`, `docs/design.md` 17.28):
-  몸 둘레 여유(`body_margin_grid`)를 비울 때, 앞·옆 여유 안의 lethal 덩어리가 여유 밖으로 8칸 이상 이어지면 벽으로 보고 남긴다.
-  이전에는 로봇이 벽에 다가가면 코앞의 벽 칸을 스스로 지웠고(시뮬 여유 0.3 m: 0.78 m 면을 지우고 184 s 동안 밀었다), 지워진 칸은 전역
-  격자에서 `/map` 벽까지 낮췄다. footprint 자체·뒤쪽 여유·꼬리, 등록 계단 칸 0.30 m 안의 여유는 이전처럼 비운다. 실기 여유는 0.10 m(2칸)라
-  영향이 작다.
-- (이 저장소 밖, Nav2 포크 `nav2_level_route_planner`) `level_route.blocked_flight: off|log|stop`, 기본 `log` (`docs/design.md` 17.29):
-  flight 위에 장애물이 있고, 그 flight를 연 가상 경로는 층을 바꾸는데 실제 평면 경로는 flight를 지나지 않으면 "경로 없음"으로 답한다.
-  이전에는 계단이 막히면 지도 벽의 틈(낙차 면)으로 가는 경로가 나와 로봇이 헤맸다(시뮬 `fto202`: 62 m·255 s → 3.4 m·37 s 뒤 목표 포기).
-- (이 저장소 밖, Nav2 포크 `nav2_level_route_planner`) `level_route.wall_cross: off|log|avoid`, 기본 `log` (`docs/design.md` 17.31):
-  목표의 층을 몰라 평면 경로로 넘어간 계획이 지도의 지형 표시(2D 지도 값 60 이상 = costmap 152 이상, 벽 아님)를 넘으면, 그 칸들을
-  닫고 NavFn 을 한 번 더 돌려 "넘지 않는 길"이 있고 `wall_cross_detour_max`(40 m) 이내로 길면 그 길을 쓴다. 없으면 이전 경로 그대로다
-  (표시가 길을 막는 일은 없다). 시작·목표 0.6 m 안과 등록 flight 차선 안의 칸은 닫지 않는다. `log` 는 로그 한 줄만 낸다.
-  이전에는 단 위에서 아래 목표로 갈 때 경로가 단 둘레의 얇은 표시를 넘어(우회 0.2~0.6 m 값) 가장자리 쪽으로 갔다가 live 감지로 되돌아왔다
-  (시뮬 26과제: 층이 다른 목표를 평면 경로로 따라간 시간 합 315 s).
-- `flight_obstacles` 먼 칸 재확인 (`stairs_prior_publisher` `obstacle_onset_far_s`, 기본 1.0 s, `docs/design.md` 17.33): 로봇에서
-  `obstacle_clear_range`(2.5 m)보다 먼 칸은 첫 초과 뒤 1.0 s 지나 다시 허용값을 넘어야 장애물로 표시한다(그 사이 clear 읽기가 없을 것).
-  이전에는 장애물 없는 먼 flight(3.4~5.7 m)에 40~115칸 표시가 0.6~26 s 생겼다(시뮬, 몸이 기울 때의 먼 점). 2.5 m 안과 이미 표시된
-  칸은 이전처럼 바로 표시한다. `0.0` 이면 이전 동작. 지도가 느려 재확인 update 가 없었던 경우에는 늦은 두 번째 초과로도 확정한다.
-  장애물 없는 지형에서 표시가 생긴 주행: 98주행 중 10 → 85주행 중 2(시뮬). 남은 2건은 로봇 꼬리 아래의 가까운 표시로, 이 규칙이 거르지
-  않는다(`docs/design.md` 17.33 "새로 본 것", 원인 미확정).
-  - `obstacle_tol_min`(기본 0.0 = 끔): 모든 flight 의 허용값 하한(옵션). 켜면 경사로로 등록된 낮은 계단의 여유가 늘지만 실제 경사로
-    위의 낮은 물체를 못 본다(안전 검토로 기본 끔).
-  - `obstacle_hold_s` 는 0 보다 커야 한다(0 이면 아무것도 표시되지 않았다). 음수·NaN·inf 파라미터는 시작 때 거부한다.
-- `haechi_terrain/gates.py`: ㄱ자 계단참의 안쪽 끝 대기 거리 (`docs/design.md` 17.32). 같은 계단참을 낀 두 flight 의 축이 45° 이상
-  벌어져 있고 두 통로 선의 교점이 양 끝에서 1.0 m 이상 떨어져 있으면 `stage_inner`(0.10 m) 대신 교점까지의 거리(최대
-  `stage_distance` 1.6 m)를 쓴다. 0.10 m 일 때는 다음
-  flight 로 대각선으로 들어가는 경로가 나오고 방향을 맞출 구간이 없어, 아래 발자국 가드를 켜면 계단참에서 앞뒤로 망설였다(시뮬
-  `cxn402` 왕복 160 → 335 s; 고친 뒤 166 s). 직선으로 이어진 flight, ㄷ자(U턴), 둔덕 꼭대기는 0.10 m 그대로다.
-- (이 저장소 밖, Nav2 포크 `nav2_mppi_controller`) `LaneAlignCritic.footprint_guard`, 기본 `true` (`docs/design.md` 17.32): 축에서
-  진입 허용각보다 어긋난 몸이 등록 flight 구역 위에 오는 궤적에 벌점을 준다. 로봇이 통로 밖일 때와 flight 옆·모서리에서도 보고,
-  flight 끝 앞에서는 제자리 회전 범위로 본다(끝에서 0.98 m). 이전에는 발치 옆·뒤에서 다가갈 때 비뚤어진 몸이 구역에 걸쳤다(시뮬
-  발치 시험 21회 중 6회 → 최종 14회 중 0회). critic 이 켜질 때만 돈다(실기 yaml 은 critic 이 주석이라 변화 없음).
-- (이 저장소 밖, Nav2 포크 `nav2_level_route_planner`) 막힌 계단 규칙의 2차 확인 (`docs/design.md` 17.34): `blocked_flight: stop` 과
-  `wall_cross: avoid` 를 함께 켜면, 차선을 비운 가상 경로가 지도 표시를 넘는 지름길이어서 지날 수 있는 경사로(옆에 상자)에서도
-  "경로 없음"이 나왔다. 표시를 닫은 가상 경로를 한 번 더 만들어, 실제 경로와 층 변화가 정확히 같으면 실제 경로를 쓴다.
-- flight 경로 규칙(런치 `flight_skirt`, 기본 0 = 꺼짐; `terrain_global_node` `flight_skirt_m`/`flight_skirt_cost`, `stairs_raster.flight_skirt`): 등록된 flight 옆에 비용 89 띠와 flight 안 가장자리 여유 비용(몸통이 가장자리에서 0.10 m 안으로 들어갈 때만)을 전역 격자에만 넣어, 전역 경로가 flight를 양 끝으로 축을 따라 드나들게 한다. Isaac 6건(좁은·넓은·궤적 등록 계단 하강, 등록 경사로 하강, 경사로·좁은 계단 왕복) 모두 도달, 낙하 0, 각 1회. 미등록 경사로·실제 지도는 미확인(`docs/design.md` 16.4).
-- `flight_skirt_foot`(런치 인자·`terrain_global_node` 파라미터, 기본 1.2; 예전 동작은 0.5): flight 옆 띠가 발치 선 앞으로 이어지는 길이[m]. `flight_skirt` 가 0(기본, 꺼짐)이면 아무 영향이 없다. 1.2면 옆 목표로 가는 전역 경로가 발치에서 1.2 m 직진한 뒤 꺾여, Nav2 LaneAlignCritic이 회전을 막는 구역(끝에서 0.98 m) 밖에서 돈다. Isaac 기존 8과제 각 1회: 발치 1 m 안 옆걸음 8.2 → 0.1 m, 비뚤어진 몸이 flight 구역에 걸친 시간 13.7 → 0 s, 8/8 통과. 새 랜덤 지형 12개(계단 6·경사로 6) 21과제 각 1회: 19/21 통과, 낙하 0; 실패 2건은 0.5로 돌려도 같은 모습으로 실패(꼭대기 쪽 회전 정체, 목표 층을 모를 때의 경로)라 이 값과 무관(`docs/design.md` 17.21, 17.22).
-- `terrain_speed_limit` 노드와 `haechi_terrain/speed_rules.py` (`speed_limit:=log|true|false`, 기본 `log`, `docs/design.md` 17.5): flight
-  구역과 그 끝 1 m 0.30, 진행 방향 1.5 m 안의 낙차 0.25, 옆걸음·후진 0.30, 5 s 정지 뒤 출발 2 s 0.30, 낙차 입력 끊김 0.30, TF 끊김
-  0.25 m/s. `true`만 `/speed_limit`을 내고 `log`는 `/terrain/speed_limit_state`만 낸다. `tests/test_speed_rules.py`.
-- 층 지도 (`haechi_terrain/levels.py`, `terrain_global_node` → `/terrain/level_map`, 17.0a·17.6.1): 주행 중 본 높이만으로 0.2 m 층
-  격자를 1 s마다 낸다. 계단 지도가 있을 때만 돈다. 읽는 것은 Nav2 `LevelRoutePlanner`뿐이다(실기 기본은 쓰지 않음). `tests/test_levels.py`.
-- flight 게이트 (`haechi_terrain/gates.py`, `stairs_prior_publisher` → `/terrain/flight_gates`, 17.6.2). `tests/test_gates.py`.
-- 완만한 경사로 2차 등록 (`stairs_fit` `gentle_pass: true`, `haechi_terrain/gentle.py`, 17.8): 다시 매핑할 때만 적용된다.
+- 설정: `stairs.yaml` `terrain_grid_node.drop_*`, `terrain_global_node` 섹션, `plugin_config.yaml` `drop_filter`.
+- 시험: `tests/test_drop_filter.py`(GPU), `tests/test_drop_guard.py`.
+
+#### 등록 계단 · 경사로 위의 장애물 (`stairs_obstacle:=log|true|false`, 기본 `log`, 17.27)
+
+등록 구간 안은 지금까지 무엇이 놓여 있어도 비용 8(통과 가능)이었다(`terrain_grid_node` 가 등록 칸을 무조건 덮어쓰고,
+`stairs_scan_filter` 가 그 위의 빔을 지운다). 계단 지도(`stairs_map`)가 없으면 꺼진다.
+
+- `haechi_terrain/flight_obstacles.py`: live 높이(`/elevation_mapping_node/elevation_map_raw` 의 `elevation` 층)가 등록된 면보다
+  허용값(계단: 한 단 높이 + 0.12 m, 경사로: 기울기 × 0.15 m + 0.12 m)을 넘으면 장애물. 4칸 이상 덩어리만, 2칸 넓혀서 표시한다.
+  안 보이는 동안 30 s 기억하고, 로봇 2.5 m 안에서는 2 s, 그 밖에서는 8 s 연속으로 허용값 안으로 측정되면 지운다.
+- `stairs_prior_publisher` `obstacle_*`: 표시를 `/terrain/flight_obstacles`(100/0)로 낸다. `true` 에서는 계단 prior 의 그 칸을
+  30 으로 바꾸고, `terrain_grid_node` 는 prior 값 20~49 를 lethal 로, `terrain_global_node`(`flight_obstacle_topic`)는 벽(100)으로
+  넣는다. `log` 는 표시 토픽과 로그만 내고 격자는 그대로다.
+- 먼 칸 재확인 (`obstacle_onset_far_s` 1.0 s, 17.33): 로봇에서 `obstacle_clear_range`(2.5 m)보다 먼 칸은 첫 초과 뒤 1.0 s 지나
+  다시 허용값을 넘어야 표시한다(그 사이 clear 읽기가 없을 것). 2.5 m 안과 이미 표시된 칸은 바로 표시한다. `0.0` 이면 끔. 지도가
+  느려 재확인 update 가 없었던 경우에는 늦은 두 번째 초과로도 확정한다. 장애물 없는 먼 flight(3.4~5.7 m)에 40~115칸 표시가
+  0.6~26 s 생기던 것(몸이 기울 때의 먼 점): 표시가 생긴 주행 98주행 중 10 → 85주행 중 2(시뮬). 남은 2건은 로봇 꼬리 아래의
+  가까운 표시로 원인 미확정이다.
+- 몸 아래 칸 제외 (`body_polygon` · `body_frame` · `obstacle_body_margin` 0.10 m, 17.35): 몸 아래의 live 높이는 측정이 아니라
+  `elevation_mapping_node` 가 써 넣은 몸 평면이다. 몸 다각형(+여유) 안은 읽지 않고, 몸이 떠난 칸도 높이가 바뀔 때까지 읽지
+  않는다. `haechi.launch.py` 가 지형 격자 노드와 같은 다각형을 넘긴다. 다각형이 없으면 읽는다(시작 로그 "NO body_polygon").
+  30° 계단 꼭대기에서 몸이 8.5~10° 숙여지면 그 평면이 코 아래 디딤면보다 0.31~0.44 m 높아 로봇 자신의 발밑이 장애물이 되던
+  것(1F 지도, `true` 에서 5분 정지). 고친 뒤 몸 아래 표시가 있는 메시지 0/1463.
+- `obstacle_tol_min`(기본 0.0 = 끔): 모든 flight 의 허용값 하한. 켜면 경사로로 등록된 낮은 계단의 여유가 늘지만 실제 경사로 위의
+  낮은 물체를 못 본다(안전 검토로 기본 끔).
+- `obstacle_hold_s` 는 0 보다 커야 한다. 음수 · NaN 파라미터는 시작 때 거부한다. 여유 · 허용값 계열은 inf 도 거부하고,
+  시간 · 거리 계열(`obstacle_hold_s` · `obstacle_clear_s` · `obstacle_clear_range` · `obstacle_clear_far_s`)은 inf 를 받는다.
+- 감지 하한은 허용값이다(계단에서 약 0.26~0.30 m 미만의 물건은 못 본다). 시뮬(Isaac `fto201` · `fto202` · `fto208`)에서만 확인했다.
+- 시험: `tests/test_flight_obstacles.py`, `tests/test_global_lethal_forget.py`(17건 가운데 전역 격자의 flight 장애물 4건).
+
+#### 층 건너기 (17장)
+
+- **속도 제한** (`speed_limit:=log|true|false`, 기본 `log`, 17.5): `terrain_speed_limit` 노드와 `haechi_terrain/speed_rules.py`.
+  flight 구역과 그 끝 1 m 0.30, 진행 방향 1.5 m 안의 낙차 0.25, 옆걸음 · 후진 0.30, 5 s 정지 뒤 출발 2 s 0.30, 낙차 입력 끊김 0.30,
+  TF 끊김 0.25 m/s. `true` 만 `/speed_limit` 을 내고 `log` 는 `/terrain/speed_limit_state` 만 낸다. `tests/test_speed_rules.py`.
+  노드는 끝날 때 제한을 풀지 않는다: `true` 로 돌린 뒤에는 마지막 제한이 Nav2 에 남고(MPPI 가 마지막 값을 유지한다), Nav2 를
+  다시 띄우거나 `true` 노드가 다시 발행해야 바뀐다.
+- **층 지도는 넣었다가 지웠다** (2026-12-23, 18.22): 이 브랜치의 앞선 커밋에 있던 `haechi_terrain/levels.py`,
+  `terrain_global_node` 의 `/terrain/level_map` 발행, 파라미터 `level_topic` · `level_source_topic` · `level_max_cells`,
+  `tests/test_levels.py` 가 없어졌다. 읽던 것이 Nav2 `LevelRoutePlanner` 의 층 판단뿐이었고 그 판단을 지웠다. GridMap 층을
+  읽는 `gridmap_layer` 는 `haechi_terrain/gridmap.py` 로 옮겼다(`stairs_obstacle` 이 쓴다, `tests/test_gridmap.py`).
+  새 파일이라 symlink 설치에서도 패키지를 다시 빌드해야 install 에 생긴다. `stairs_obstacle` 이 `false` 가 아니면
+  `stairs_prior_publisher` 가 뜰 때 이 모듈을 읽는다.
+  `/terrain/global_grid/reset` 은 live 지형과 낙차 기억만 지운다(`tests/test_global_reset.py`). `stairs_obstacle` 이 꺼져
+  있으면 `elevation_map_raw` 를 구독하는 노드가 없어 매퍼가 그 토픽을 내지 않는다.
+- **flight 게이트** (`haechi_terrain/gates.py`, `stairs_prior_publisher` → `/terrain/flight_gates`, 17.6.2). `tests/test_gates.py`.
+  - ㄱ자 계단참의 안쪽 끝 대기 거리 (17.32): 같은 계단참을 낀 두 flight 의 축이 45° 이상 벌어져 있고 두 통로 선의 교점이 양
+    끝에서 1.0 m 이상 떨어져 있으면 `stage_inner`(0.10 m) 대신 교점까지의 거리(최대 `stage_distance` 1.6 m)를 쓴다. 직선으로
+    이어진 flight, ㄷ자(U턴), 둔덕 꼭대기는 0.10 m 그대로다. 0.10 m 일 때 다음 flight 로 대각선으로 들어가 계단참에서 앞뒤로
+    망설이던 것(시뮬 `cxn402` 왕복 160 → 335 s; 고친 뒤 166 s).
+- **flight 옆 띠** (`flight_skirt`, 기본 0 = 꺼짐; `terrain_global_node` `flight_skirt_m` / `flight_skirt_cost`,
+  `stairs_raster.flight_skirt`, 16.4): 등록된 flight 옆에 비용 89 띠와 flight 안 가장자리 여유 비용(몸통이 가장자리에서 0.10 m
+  안으로 들어갈 때만)을 전역 격자에만 넣어, 전역 경로가 flight 를 양 끝으로 축을 따라 드나들게 한다. Isaac 6건(좁은 · 넓은 · 궤적
+  등록 계단 하강, 등록 경사로 하강, 경사로 · 좁은 계단 왕복) 모두 도달, 낙하 0, 각 1회. 미등록 경사로 · 실제 지도는 미확인.
+  - `flight_skirt_foot`(기본 1.2; 예전 동작은 0.5, 17.21 · 17.22): 띠가 발치 선 앞으로 이어지는 길이[m]. 1.2 면 옆 목표로 가는
+    전역 경로가 발치에서 1.2 m 직진한 뒤 꺾여, `LaneAlignCritic` 이 회전을 막는 구역(끝에서 0.98 m) 밖에서 돈다. Isaac 기존 8과제
+    각 1회: 발치 1 m 안 옆걸음 8.2 → 0.1 m, 비뚤어진 몸이 flight 구역에 걸친 시간 13.7 → 0 s, 8/8 통과. 새 랜덤 지형 12개 21과제
+    각 1회: 19/21 통과, 낙하 0; 실패 2건은 0.5 로 돌려도 같은 모습이라 이 값과 무관하다.
+- **완만한 경사로 2차 등록** (`stairs_fit` `gentle_pass: true`, `haechi_terrain/gentle.py`, 17.8): 다시 매핑할 때만 적용된다.
   `tests/test_stairs_fit_gentle.py`.
-- `haechi_nav.launch.py` 에 `terrain_lethal_forget_s` 통과 인자(기본 30.0, `docs/design.md` 17.19·18.8). 실기 프로파일에서
-  `terrain_lethal_forget_s:=0` 으로 lethal 잊기를 끌 수 있다(0 = 이전 동작: 계속 기억).
 
-### Changed
-- `terrain_global_node` `lethal_forget_s` (`haechi.launch.py` `terrain_lethal_forget_s`, 기본 30 s): 전역 격자에서 통과 불가(99, 고립 칸 89)로
-  저장된 칸이 다시 통과 불가로 판정되지 않은 채 30 s가 지나면 prior > /map 값으로 돌아간다. 로봇 옆을 지나간 사람이 주행 끝까지 남던 문제
-  (1층 bag: 계단 발치, 경로 칸 1.5 %). 낙차 메모리 확정 칸, 등록 계단과 그 둘레 1 m(`lethal_forget_keep_m`), 'max' 모드는 잊지 않는다.
-  로컬 costmap·/scan은 그대로. drop_guard log에서 남는 위험은 `docs/design.md` 17.19.
-  `stairs_map` 파일이 없는 지도(계단 없음)에서는 ERROR 대신 info 한 줄을 남기고, lethal 은 지도 전체에서 잊는다.
-- `elevation_mapping_node`: 발행하는 GridMap 의 stamp 가 "마지막 입력"(카메라 포함)에서 **마지막으로 융합한 점구름**의 시각으로
-  바뀌었다. 라이다나 TF 가 끊겨 지형이 갱신되지 않으면 stamp 가 멈춘다(가드의 입력 정체 감시가 이 값을 읽는다). 첫 융합 전에는 stamp 가 0 이다.
-- `terrain_global_node`: 예외로 끝날 때 ERROR 를 남기고 종료 코드 1 을 낸다(이전: 조용히 0).
-- `haechi_terrain.terrain_map.merge_terrain_map` (매핑 뒤 `map_terrain` 병합): speckle 규칙(20칸 이하 SLAM 벽 덩어리이고 prior ≤ 60
-  이면 지움)에 예외. 덩어리가 길이 2.0 m 이상인 not-drivable 띠(prior > 60)에서 0.15 m 안에 닿으면 벽으로 남긴다. 단 옆면(낙차 면)의
-  벽이 1~2칸 두께의 끊긴 선이라 잡음으로 지워지던 문제(시뮬 `ftr209`: 서쪽 면 100 → 79 %, 구멍 1.0 m, 평면 경로가 그 면을 가로지름).
-  `stairs.yaml` `terrain_map_merge.speckle_edge_r: 0.15`, `speckle_edge_len: 2.0` (`speckle_edge_r: 0` = 이전 규칙). 실기 지도 2개에서
-  이전에 지우던 칸의 28~35 %가 벽으로 남는다. 실기 검증 전이다. `docs/design.md` 17.25, `tests/test_terrain_map_merge.py`.
-- 매핑이 지면 높이를 남긴다 (`docs/design.md` 17.26). 이전에는 `terrain_prior.npz` 의 `elevation` 이 전부 NaN 이었다(지형 토픽에 그 층이 없었다).
-  - `haechi.launch.py`: `prior_record:=true` 일 때만 `/elevation_mapping_node/elevation_map_terrain` 에 `elevation` 층을 더한다
-    (`audit:=true` 는 이미 포함). 주행(`prior_record:=false`)의 토픽은 그대로다. 매핑 중 이 토픽의 메시지가 층 하나만큼 커진다.
-  - `terrain_prior_recorder`: 0.1 m 칸마다 마지막으로 본 프레임의 가장 낮은 높이와 가장 높은 높이를 `<map>/terrain_height.npz`
-    (`x0, y0, res, lo, hi`, float16, NaN = 미측정)로 저장한다. 높이가 한 번도 안 들어오면 경고를 남긴다. `terrain_prior.npz` 는 그대로다.
-- `merge_terrain_map`: 그 높이를 쓰는 규칙 2개. `terrain_height.npz` 가 없는 지도(이전에 만든 지도 전부)에는 적용되지 않고 로그 한 줄만 남는다.
-  - **낮은 턱의 벽 지움:** SLAM 벽 칸 둘레 0.30 m(`low_step_r`) 안의 높이가 모두 측정됐고 그 높이 차가 0.20 m(`low_step_max`) 미만이면
-    벽을 지우고 prior 값으로 돌린다. 지면 높이로 둘레를 도는 매핑에서 NAVI 2D 지도가 0.08~0.14 m 턱을 벽으로 찍어 테라스가 닫히던 문제
-    (시뮬 `fts202`). 한쪽에서만 본 면은 반대쪽 높이가 없어 지우지 않는다. `low_step_max: 0` = 끔.
-  - **높이 단차 위의 작은 덩어리는 벽으로 남김:** speckle 규칙이 지울 덩어리가 높이 단차(0.30 m 안의 측정된 높이 차 ≥ 0.20 m)가 측정된
-    땅에 닿으면 남긴다. 단을 가로지르는 빈틈의 가장자리처럼 prior 띠가 짧은 낙차 면의 벽이 지워지던 문제(시뮬 `ftr211`: 18 → 97 %).
-  - 통계 `low_step_dropped`, `speckle_kept_step`. 시뮬 지도 12개에서 실제 높이와 대조한 값만 있고 실기 지도는 검증 전이다.
-- 궤적만으로 등록된 flight는 걸은 선 ±0.41 m (`stairs_fit` `traj_lane`, publisher `traj_strip_half`, 17.4). 이미 있는 지도에도
-  적용된다(이전 ±0.55 m). `tests/test_trajectory_lane.py`.
-- `elevation_mapping_node`: 몸 아래 지면을 몸 기울기 평면으로 쓴다 (`haechi_terrain/body_prior.py`, 17.16 7). 평지에서는 이전과
-  같다. `tests/test_body_prior.py`.
+#### 몸 둘레 벽 (`body_wall:=true|false`, 기본 `false`, 17.28)
 
-**1F 실제 건물 지도를 직접 몰아 보고 고친 것 (2026-12-17, `docs/design.md` 17.35).**
+- `terrain_grid_node` `body_wall_cells` / `body_wall_stairs`: 몸 둘레 여유(`body_margin_grid`)를 비울 때, 앞 · 옆 여유 안의 lethal
+  덩어리가 여유 밖으로 8칸 이상 이어지면 벽으로 보고 남긴다. 이전에는 로봇이 벽에 다가가면 코앞의 벽 칸을 스스로 지웠고(시뮬
+  여유 0.3 m: 0.78 m 면을 지우고 184 s 동안 밀었다), 지워진 칸은 전역 격자에서 `/map` 벽까지 낮췄다. footprint 자체 · 뒤쪽 여유 ·
+  꼬리, 등록 계단 칸 0.30 m 안의 여유는 이전처럼 비운다. 실기 여유는 0.10 m(2칸)라 영향이 작다.
 
-- `flight_obstacles` 몸 아래 칸 제외 (`stairs_prior_publisher` `body_polygon`·`body_frame`·`obstacle_body_margin` 0.10 m, `docs/design.md`
-  17.35): 몸 아래의 live 높이는 측정이 아니라 `elevation_mapping_node` 가 써 넣은 몸 평면이다. 30° 계단 꼭대기에서 몸이 8.5~10° 숙여지면
-  그 평면이 코 아래 디딤면보다 0.31~0.44 m 높아(허용값 0.30 m) 로봇 자신의 발밑이 장애물로 표시됐고, `stairs_obstacle:=true` 에서는
-  발자국 안이 lethal 이 되어 MPPI 가 멈췄다(1F 실제 건물 지도, 5분 정지). 이제 몸 다각형(+여유) 안은 읽지 않고, 몸이 떠난 칸도 높이가
-  바뀔 때까지(새 측정이 들어올 때까지) 읽지 않는다. `haechi.launch.py` 가 지형 격자 노드와 같은 다각형을 넘긴다. 다각형이 없으면
-  이전 동작이다(시작 로그에 "NO body_polygon"). 고친 뒤 주행에서 몸 아래 표시가 있는 메시지 0/1463.
-- 매핑 높이 기록에 "가장 비어 있었을 때의 높이" (`terrain_prior_recorder` → `terrain_height.npz` 의 `hi_min`·`n_low`·`n_seen`,
-  `haechi_terrain.terrain_map.track_lowest_top`, `docs/design.md` 17.35): 칸마다 연속 5 view 이상 유지된 가장 낮은 윗면, 그 높이에서
-  0.15 m 안이었던 view 수, 높이가 있던 view 수. 지금까지의 `lo`·`hi` 는 그 칸의 마지막 모습이어서, 매핑 로봇을 뒤따라 걷는 사람이
-  지나간 칸마다 마지막 모습으로 남았다.
-- `map_terrain` 병합의 "떠난 것" 규칙 (`terrain_map_merge.transient_views` 10, `transient_share` 0.5, `transient_area` 0.06 m²,
-  `transient_max` 2.0 m, `transient_fringe` 0.30 m, `docs/design.md` 17.35): 윗면이 마지막 모습보다 0.20 m 이상(2.0 m 이하) 낮은 높이에
-  10 view 이상 머문 칸은, 그것이 본 횟수의 절반 이상이거나 그런 칸이 0.06 m² 이상 붙어 있으면 높이 비교에서 뺀다(가는 기둥을 늦게
-  찾은 경우는 남는다). 거기에 이어진 0.30 m 안의 낮은 테두리(자기 최저보다 0.05 m 이상 높게 남은 칸)도 같이 뺀다. ① "측정된 단차
-  옆의 작은 덩어리는 벽으로 남긴다"(17.26) 예외가 지나간 사람을 단차로 보지 않고, ② 그렇게 본 땅이 평평하면 20칸 이하 SLAM 덩어리는
-  prior 와 무관하게 벽에서 뺀다(비용은 prior 를 따른다). 큰 덩어리는 이전처럼 마지막 모습으로만 판정한다. `hi_min` 이 없는 지도
-  (2026-12-17 이전 매핑)는 변화가 없으니 다시 매핑해야 한다. `transient_views: 0` = 끔.
-- `map_terrain` 병합의 단차 예외를 칸 윗면 기준으로 (`terrain_map_merge.step_whole_cell: true`, `docs/design.md` 17.35): 작은 덩어리를
-  벽으로 남기는 "측정된 단차 0.20 m"를 0.1 m 칸의 윗면끼리 비교해 정한다. 칸 안의 0.05 m 측정 하나가 바닥보다 0.15~0.3 m 낮게
-  읽힌 것은 단차가 아니다(낮은 면이 칸 하나를 채우면 단차, 기둥은 윗면으로 단차). 옛 지도에도 적용된다: 시뮬 지도 26개를 다시
-  병합하면 합계 18칸(지도당 최대 5칸)이 벽에서 빠진다. 시뮬 주행은 다시 돌리지 않았다. `false` = 이전 동작.
-- 위 세 항목의 결과 (1F bag 지도 `cur1217c`, 같은 지도에서 규칙만 비교): 왼쪽 계단 앞 작은 벽 197 → 60칸, 플래너에 막힌 칸
-  34 → 11 %, 계단 발치까지 열린 틈의 반경 0.30 → 1.45 m. 오른쪽 계단 앞 73 → 21칸, 26 → 13 %, 0.72 → 1.52 m. 그 틈이 0.30 m
-  근처였던 것이 "계단 4·5·6 으로 가다 경로가 계단 1·2·3 쪽으로 바뀌는" 원인이었다(NavFn 은 내접 팽창 253 도 장애물로 본다).
-  새 지도에서 같은 목표 2회 주행 62 s·61 s 도착, 경로 변동 0회.
-- 짝 변경, Nav2 포크 `nav2_collision_monitor` (`docs/design.md` 17.35 ⑤): `slowdown_floor_velocity: [0.2, 0.4]`
-  (`nav2_params_elevation.yaml`, 기본 `[0, 0]` = 끔). SLOWDOWN 폴리곤이 명령을 병진 0.2 m/s / 제자리 회전 0.4 rad/s 아래로
-  내리지 않는다(들어온 명령보다 빨라지지 않고, 하한 아래로 들어온 명령·STOP·APPROACH 는 이전 그대로). 이전에는 smoother 의
-  하한 명령 0.20 m/s 가 감속(비율 0.5)으로 0.10 m/s 가 되어 로봇이 걷지 않았다: 1F 지도 위층 벽 모서리 앞에서 300 s 정지 뒤
-  목표 실패 → 같은 구간 106 s 에 도착, 하한 아래로 나간 명령 301 s → 0 s. 명령이 이미 하한이면 SLOWDOWN 상태가 보고되지 않는다.
+#### 머리 위 구조물 (`ceiling_clear`, 기본 0.0 = 끔, 17.36)
 
-**위층에서 계단으로 내려가지 못하던 것 (2026-12-17, `docs/design.md` 17.36).**
+- `haechi_terrain/ceiling.py`, `elevation_mapping_node` `ground_prior` · `ceiling_clear` · `ceiling_reach` 0.2 m · `ceiling_own` 0.5 m:
+  매핑 때 기록된 지면(`terrain_height.npz` 의 `hi_min`, 주변 0.2 m 최고값)보다 `ceiling_clear` 넘게 높고, 로봇이 선 높이(센서 z −
+  0.74 m)보다 0.5 m 넘게 높은 점을 높이 지도에 넣기 전에 버린다. 기록이 없는 칸의 점은 그대로 둔다. 높이 지도의 점 필터가 센서
+  기준(+1.2 m)이라 위층에서 계단을 내려다보면 계단 위 1.7~3.4 m 의 구조물이 계단 칸의 높이가 되어 `flight_obstacles` 가 통로를
+  막았다(오른쪽 계단 꼭대기: 392칸 중 142칸 초과, 83칸이 지면 + 1.5 m 위 → 고친 뒤 0칸). 하니스 `nav_live.sh` 는 1.5 m 로 켠다. `tests/test_ceiling.py`.
 
-- 머리 위 구조물 규칙 (`haechi_terrain/ceiling.py`, `elevation_mapping_node` `ground_prior`·`ceiling_clear`·`ceiling_reach` 0.2 m·
-  `ceiling_own` 0.5 m, 런치 인자 `ceiling_clear`, **기본 0.0 = 끔**): 매핑 때 기록된 지면(`terrain_height.npz` 의 `hi_min`, 주변
-  0.2 m 최고값)보다 `ceiling_clear` 넘게 높고, 로봇이 선 높이(센서 z − 0.74 m)보다 0.5 m 넘게 높은 점을 높이 지도에 넣기 전에
-  버린다. 높이 지도의 점 필터가 센서 기준(+1.2 m)이라 위층에서 계단을 내려다보면 계단 위 1.7~3.4 m 의 구조물이 계단 칸의 높이가
-  되어 `flight_obstacles` 가 통로를 막았다(오른쪽 계단 꼭대기: 392칸 중 142칸 초과, 83칸이 지면 + 1.5 m 위 → 고친 뒤 0칸).
-  기록이 없는 칸의 점은 그대로 둔다. 하니스 `nav_live.sh` 는 1.5 m 로 켠다. 실기 확인 전이라 런치 기본은 끔이다.
-- 짝 변경, Nav2 포크 `nav2_level_route_planner` (17.36 ②): 막힌 계단의 거부(`flight_blocked_no_detour`)를 2D 지도로만
-  정한다(`obstacleForcesWall`: 장애물을 둔 채 지도의 벽을 안 넘는 계획이 없고, 막힌 flight 를 열면 있을 때만 거부). flight 수를
-  세던 `lacksFlight`·`sameLevelChange` 는 지웠다(합쳐진 등록에서 2구간·3구간이 달라 정상 경로를 거부했다). 지금 계획이 벽을
-  넘지 않으면 추가 계획을 하지 않는다(재계획마다 NavFn 2회를 더 돌려 계획기 루프가 2 Hz 로 떨어졌던 것을 고침).
-- 결과 (1F bag 지도, 시뮬 1회씩): 오늘 수정 전 내려가는 목표 5개 전부 실패 → 왼쪽 계단 내려가기 2회 도착(67 s·74 s). 오른쪽
-  계단은 지도 `cur1217c` 의 합쳐진 등록(flight 2·3 + 계단참을 11단 · 디딤판 0.45 m 로 맞춤)이 시뮬레이터 계단보다 0.31 m 낮아
-  (허용값 0.28 m) 통로가 계속 막혔다. 같은 bag 의 아침 등록(3구간)으로 바꾼 지도 `cur1217d` 에서는 84 s 에 내려갔다. 규칙과
-  허용값은 바꾸지 않았다. 합쳐진 등록이 허용값 여유를 줄인다는 것, 실제 건물에서 넘는지는 확정하지 못했다는 것은 17.36 ③.
+#### 매핑 높이 기록 (`terrain_height.npz`, 17.26 · 17.35)
 
-- 짝 변경, Nav2 포크 `nav2_level_route_planner`: 평면 계획의 Hybrid-A* 선택 사항과 검색별 시간 기록(`timing_log`)을 시험했다(1F 지도,
-  Orin NX, `docs/design.md` 17.37·17.39). 소유자 결정(12-17, 실행 시간)으로 쓰지 않으며 커밋 전에 코드를 지웠다. 통로 안
-  되돌아가기 실패의 원인은 17.38(미수정)이다.
-- `terrain_map_loader`: 같은 순간에 들어온 다른 지도 로드를 놓치던 것 수정. `/map` 은 latched 라 교체 알림이 한 번뿐인데, 그
-  메시지가 "우리 로드의 응답"을 읽기 전에 도착하면 버려졌다. orchestrator 의 `map.yaml` 로드가 우리 로드와 0.3 s 안에 겹친
-  기동(1F, 14:52)에서 Nav2 가 지형 비용 없는 원본 지도에 남아 계단이 전부 벽이 되고 모든 목표가 "no valid path" 로 실패했다.
-  이제 마지막 `/map` 의 모양(크기·원점·미지 칸 수)을 항상 기억하고 응답을 읽은 직후 다시 판정한다. 대역 서버로 확인: 수정 전
-  로드 1회(놓침) → 수정 후 2회(5 s 뒤 재로드).
+- `terrain_prior_recorder` 가 0.1 m 칸마다 높이를 `<map>/terrain_height.npz` 로 저장한다(키 `x0, y0, res` 와 아래 층들, float16, NaN = 미측정). 이전에는
+  `terrain_prior.npz` 의 `elevation` 이 전부 NaN 이었다(지형 토픽에 그 층이 없었다). `terrain_prior.npz` 는 그대로다.
+  - `lo` · `hi`: 마지막으로 본 프레임의 가장 낮은 높이와 가장 높은 높이.
+  - `hi_min` · `n_low` · `n_seen` (`track_lowest_top`): 연속 5 view 이상 유지된 가장 낮은 윗면, 그 높이에서 0.15 m 안이었던 view
+    수, 높이가 있던 view 수. `lo` · `hi` 는 그 칸의 마지막 모습이어서, 매핑 로봇을 뒤따라 걷는 사람이 지나간 칸마다 남았다.
+  - 높이가 한 번도 안 들어오면 경고를 남기고 파일을 쓰지 않는다.
+- `haechi.launch.py`: `prior_record:=true` 일 때만 `/elevation_mapping_node/elevation_map_terrain` 에 `elevation` 층을 더한다
+  (`audit:=true` 는 이미 포함). 주행(`prior_record:=false`)의 토픽은 그대로다. 매핑 중 이 토픽의 메시지가 층 하나만큼 커진다.
 
-**걸어서 넘은 경사로를 계단처럼 등록 (매핑 시 `stairs_fit`).** 경사로가 `map_stairs.yaml` 에 계단과 같은 flight 형식으로
-들어가므로, 지도 굽기(`map_terrain` lane 비용 8–45)와 주행 시 prior(`terrain_grid_node` 비용 8, scan filter, reclear)는 기존
-계단 코드가 그대로 처리한다. C++·launch·Nav2·NAVI 변경 없음. `stairs.yaml` `stairs_fit.ramps: false` 이면 v0.3.2 와 같다.
+#### 경사로 등록 (매핑 시 `stairs_fit` `ramps: true`)
 
-### Added
-- 경사로 lane (`ramps: true`): 계단과 같은 궤적 규칙(발 높이 기울기 > 0.2, 0.6 m 이상)으로 찾은 면마다 lane 표면점에 최소제곱
-  평면을 맞춘다. 잔차 RMS T 가 `rise_min/√12` = 0.029 m 미만이면 경사로로 등록한다. 단 높이 r 인 계단은 평균 경사면에서 ±r/2
-  톱니로 벗어나 요철 표준편차가 r/√12 이므로, T 가 이보다 작으면 등록 가능한 어떤 계단보다도 매끈한 면이다. 실측: 경사로
-  0.012–0.022 m, 계단 14면 ≥ 0.036 m(lidar 번짐으로 이론값보다 약 20 % 낮게 나온다).
-  - 기하는 모두 평면에서 구한다: 경사 θ = atan|∇z|, 오르막 축 = ∇z/|∇z|, 시작·끝 = 평면과 아래·위 수평면(표면점 높이)의
+걸어서 넘은 경사로가 `map_stairs.yaml` 에 계단과 같은 flight 형식으로 들어간다. 지도 굽기(`map_terrain` lane 비용 8–45)와 주행 시
+prior(`terrain_grid_node` 비용 8, scan filter, reclear)는 기존 계단 코드가 그대로 처리한다. `stairs.yaml` `stairs_fit.ramps: false`
+이면 점으로 맞춘 계단과 미등록 경사로는 v0.3.2 와 같다. 궤적만으로 등록되는 flight 는 `ramps` 와 무관하게 ±0.41 m 이고
+`lateral_margin: 0.0` 키가 붙는다(Changed 의 `traj_lane`).
+
+- 경사로 lane: 계단과 같은 궤적 규칙(발 높이 기울기 > 0.2, 0.6 m 이상)으로 찾은 면마다 lane 표면점에 최소제곱 평면을 맞춘다.
+  잔차 RMS T 가 `rise_min/√12` = 0.029 m 미만이면 경사로로 등록한다. 단 높이 r 인 계단은 평균 경사면에서 ±r/2 톱니로 벗어나
+  요철 표준편차가 r/√12 이므로, T 가 이보다 작으면 등록 가능한 어떤 계단보다도 매끈한 면이다. 실측: 경사로 0.012–0.022 m,
+  계단 14면 ≥ 0.036 m(lidar 번짐으로 이론값보다 약 20 % 낮게 나온다).
+  - 기하는 모두 평면에서 구한다: 경사 θ = atan|∇z|, 오르막 축 = ∇z/|∇z|, 시작 · 끝 = 평면과 아래 · 위 수평면(표면점 높이)의
     교선, 폭 = 걸은 선 주변에서 표면이 평면에 붙어 있는(|z − 평면| ≤ clip(3T, 0.04, 0.08)) 연속 측방 구간. 연석은 평면 위로
     솟아 있어 lane 밖에 남는다(그대로 장애물).
   - 항목 키: `kind: ramp`, `plane`, `slope_deg`, `plane_rms`, `floor_rms`, `lateral_margin` 0.10(= scan filter `dilate_cells` 2
@@ -208,6 +216,7 @@ NAVI 는 한 곳이 짝이다: haechi 의 명령 하한(0.2 m/s · 0.4 rad/s, �
     경사로의 끝과 정확히 같다(공식을 복제한 소비자가 그대로 읽는다).
   - 평면 판정(T)이 경사로라고 하지 않은 면은 기존 계단 경로(`fit_flight`)로 가고, 거기서 "plain ramp" 면 v0.3.2 처럼
     미등록(`not_registered_ramp`)으로 남는다. 새 코드는 면 단위 try/except 라 예외가 나면 그 면만 v0.3.2 경로로 간다.
+  - 경사로 lane 은 걸은 선을 포함해야 한다(5 cm 허용, 아니면 계단 경로). 계단 바로 옆 경사로가 그 계단 면으로 등록되지 않게 한다.
 - 둔덕 꼭대기 (`top_to`): 한 면을 올라가 바로 마주보는 면(축 cos < −cos25°)으로 내려갔고, 두 꼭대기 높이차 < 0.3 m, 간격
   0.2 m–`max_landing` 2.5 m, 측방 겹침 ≥ 0.5 m 이면, `stairs_raster` 가 두 꼭대기 모서리 사이 사각형을 landing 처럼 구간에
   넣는다(없으면 계단 둔덕 꼭대기에서 6.7 m 우회).
@@ -216,39 +225,137 @@ NAVI 는 한 곳이 짝이다: haechi 의 명령 하한(0.2 m/s · 0.4 rad/s, �
   flight 값). 폭 1.32 m 이상 계단은 키가 없어 v0.3.2 와 같다(기존 1F 계단 1.9–4.1 m 는 대상 아님).
 
 ### Changed
-- `stairs_fit` 면 병합 (`ramps: true`): 한 면은 단조 함수 z(s) 의 그래프이므로 같은 면을 걸은 두 traversal 은 오르막 방향이
+
+- **전역 격자의 lethal 잊기** (`terrain_global_node` `lethal_forget_s`, 런치 `terrain_lethal_forget_s`, 기본 30 s, 17.19 · 18.8):
+  전역 격자에서 통과 불가(99, 고립 칸 89)로 저장된 칸이 다시 통과 불가로 판정되지 않은 채 30 s 가 지나면 prior > `/map` 값으로
+  돌아간다. 로봇 옆을 지나간 사람이 주행 끝까지 남던 문제(1층 bag: 계단 발치, 경로 칸 1.5 %). 낙차 메모리 확정 칸, 등록 계단과 그
+  둘레 1 m(`lethal_forget_keep_m`), 'max' 모드는 잊지 않는다. 로컬 costmap · `/scan` 은 그대로. `haechi_nav.launch.py` 도 인자를
+  넘기므로 실기 프로파일에서 `terrain_lethal_forget_s:=0` 으로 끌 수 있다. `stairs_map` 파일이 없는 지도(계단 없음)에서는 ERROR
+  대신 info 한 줄을 남기고, lethal 은 지도 전체에서 잊는다. `drop_guard` 가 `log` 일 때 남는 위험은 17.19.
+- **GridMap stamp** (`elevation_mapping_node`): 발행하는 GridMap 의 stamp 가 "마지막 입력"(카메라 포함)에서 **마지막으로 융합한
+  점구름**의 시각으로 바뀌었다. 라이다가 끊기거나 TF 를 한 번도 받지 못해 융합이 없으면 stamp 가 멈춘다(가드의 입력 정체
+  감시가 이 값을 읽는다). 첫 융합 전에는 stamp 가 0 이다. **TF 가 오다가 끊긴 경우에는 멈추지 않는다**: 마지막 변환으로 계속
+  융합하므로 stamp 가 계속 나아가고 입력 정체 fail-safe 가 걸리지 않는다(검토 2026-12-22, 미수정, 18.12).
+- **몸 아래 지면** (`elevation_mapping_node`, `haechi_terrain/body_prior.py`, 17.16 ⑦): 몸 기울기 평면으로 쓴다. 평지에서는
+  이전과 같다. `tests/test_body_prior.py`.
+- **궤적만으로 등록된 flight 는 걸은 선 ±0.41 m** (`stairs_fit` `traj_lane`, publisher `traj_strip_half`, 17.4): 이미 있는 지도에도
+  적용된다(이전 ±0.55 m). `tests/test_trajectory_lane.py`.
+- **`terrain_global_node` 종료 코드**: 예외로 끝날 때 ERROR 를 남기고 종료 코드 1 을 낸다(이전: 조용히 0).
+- **`map_terrain` 병합** (`haechi_terrain.terrain_map.merge_terrain_map`, `stairs.yaml` `terrain_map_merge`,
+  `tests/test_terrain_map_merge.py`). 높이를 쓰는 규칙은 `terrain_height.npz` 가 없는 지도(이전에 만든 지도 전부)에는 적용되지 않고
+  로그 한 줄만 남는다. 시뮬 지도에서 실제 높이와 대조한 값만 있고 실기 지도는 검증 전이다.
+  - speckle 예외 (`speckle_edge_r` 0.15, `speckle_edge_len` 2.0, 17.25): speckle 규칙(20칸 이하 SLAM 벽 덩어리이고 prior ≤ 60 이면
+    지움)이 지울 덩어리가 길이 2.0 m 이상인 not-drivable 띠(prior > 60)에서 0.15 m 안에 닿으면 벽으로 남긴다. 단 옆면(낙차 면)의
+    벽이 1~2칸 두께의 끊긴 선이라 잡음으로 지워지던 문제(시뮬 `ftr209`: 서쪽 면 100 → 79 %, 구멍 1.0 m). 실기 지도 2개에서 이전에
+    지우던 칸의 28~35 %가 벽으로 남는다. `speckle_edge_r: 0` = 이전 규칙.
+  - 낮은 턱의 벽 지움 (`low_step_r` 0.30, `low_step_max` 0.20, 17.26): SLAM 벽 칸 둘레 0.30 m 안의 높이가 모두 측정됐고 그 높이
+    차가 0.20 m 미만이면 벽을 지우고 prior 값으로 돌린다. NAVI 2D 지도가 0.08~0.14 m 턱을 벽으로 찍어 테라스가 닫히던 문제(시뮬
+    `fts202`). 한쪽에서만 본 면은 반대쪽 높이가 없어 지우지 않는다. `low_step_max: 0` = 끔.
+  - 높이 단차 위의 작은 덩어리는 벽으로 남김 (17.26): speckle 규칙이 지울 덩어리가 높이 단차(0.30 m 안의 측정된 높이 차
+    ≥ 0.20 m)가 측정된 땅에 닿으면 남긴다. 단을 가로지르는 빈틈의 가장자리처럼 prior 띠가 짧은 낙차 면의 벽이 지워지던
+    문제(시뮬 `ftr211`: 18 → 97 %). 통계 `low_step_dropped`, `speckle_kept_step`.
+  - 단차는 칸 윗면 기준 (`step_whole_cell: true`, 17.35): "측정된 단차 0.20 m"를 0.1 m 칸의 윗면끼리 비교해 정한다. 칸 안의
+    0.05 m 측정 하나가 바닥보다 0.15~0.3 m 낮게 읽힌 것은 단차가 아니다. 옛 지도에도 적용된다: 시뮬 지도 26개를 다시 병합하면
+    합계 18칸(지도당 최대 5칸)이 벽에서 빠진다. 시뮬 주행은 다시 돌리지 않았다. `false` = 이전 동작.
+  - "떠난 것" 규칙 (`transient_views` 10, `transient_share` 0.5, `transient_area` 0.06 m², `transient_max` 2.0 m,
+    `transient_fringe` 0.30 m, 17.35): 윗면이 마지막 모습보다 0.20 m 이상(2.0 m 이하) 낮은 높이에 10 view 이상 머문 칸은, 그것이
+    본 횟수의 절반 이상이거나 그런 칸이 0.06 m² 이상 붙어 있으면 높이 비교에서 뺀다(가는 기둥을 늦게 찾은 경우는 남는다).
+    거기에 이어진 0.30 m 안의 낮은 테두리(자기 최저보다 0.05 m 이상 높게 남은 칸)도 같이 뺀다. 그래서 ① 단차 예외가 지나간
+    사람을 단차로 보지 않고, ② 그렇게 본 땅이 평평하면 20칸 이하 SLAM 덩어리는 prior 와 무관하게 벽에서 뺀다(비용은 prior 를
+    따른다). 큰 덩어리는 이전처럼 마지막 모습으로만 판정한다. `hi_min` 이 없는 지도(2026-12-17 이전 매핑)는 변화가 없으니 다시
+    매핑해야 한다. `transient_views: 0` = 끔.
+  - 위 세 항목(높이 기록의 `hi_min`, "떠난 것", 칸 윗면 기준)의 결과 (1F bag 지도 `cur1217c`, 같은 지도에서 규칙만 비교): 왼쪽
+    계단 앞 작은 벽 197 → 60칸, 플래너에 막힌 칸 34 → 11 %, 계단 발치까지 열린 틈의 반경 0.30 → 1.45 m. 오른쪽 계단 앞
+    73 → 21칸, 26 → 13 %, 0.72 → 1.52 m. 그 틈이 0.30 m 근처였던 것이 "계단 4·5·6 으로 가다 경로가 계단 1·2·3 쪽으로 바뀌는"
+    원인이었다(NavFn 은 내접 팽창 253 도 장애물로 본다). 새 지도에서 같은 목표 2회 주행 62 s · 61 s 도착, 경로 변동 0회.
+- **`stairs_fit` 면 병합** (`ramps: true`): 한 면은 단조 함수 z(s) 의 그래프이므로 같은 면을 걸은 두 traversal 은 오르막 방향이
   같고(부호 있는 cos > cos25°, 기존 |cos|) 축 방향 구간이 겹쳐야 한다(신규). 일직선 위 두 둔덕의 네 면(↑↓↑↓)이 7.9 m flight
-  하나로 합쳐져 궤적 fallback 으로 가던 것.
-- 같은 조건에서 둔덕의 면들을 보조하는 두 규칙(둘 다 새 상수 없음):
+  하나로 합쳐져 궤적 fallback 으로 가던 것. 같은 조건에서 둔덕의 면들을 보조하는 두 규칙(둘 다 새 상수 없음):
   - `chain_flights(strict)`: 한 staircase 의 이어지는 flight 는 높이 구간이 쌓여 있어 한 층만 공유한다. 높이 구간이 작은 쪽의
     30 % 넘게 겹치는 두 flight(같은 둔덕의 두 면, 한 층 위의 둔덕들)는 나란히 놓인 것이므로 잇지 않는다(`_same_flight` 의 높이
     기준과 같다). 없으면 0.3 m 미만 둔덕의 면들이 한 staircase 로 이어져 층 높이가 틀리고 한 면이 빠졌다.
-  - 면의 위·아래 층 높이(걸음 끝 앞뒤 4 s 평지 발 높이의 중앙값)에 그 면을 걸은 중간 높이보다 위/아래 표본만 쓴다. 꼭대기가
+  - 면의 위 · 아래 층 높이(걸음 끝 앞뒤 4 s 평지 발 높이의 중앙값)에 그 면을 걸은 중간 높이보다 위/아래 표본만 쓴다. 꼭대기가
     짧거나 빨리 지나가면 창이 둔덕 너머 바닥에 닿아 H ≈ 0 으로 계단 면이 빠졌다(이 bag 기록의 꼭대기 0.54 m, 또는 1.8 배 속도).
-- `stairs_raster`: 같은 staircase 의 flight 사이 landing 은 두 flight 각자의 띠의 교집합(새 키가 없으면 기존 식과 같다). 둔덕
+- **`stairs_raster`**: 같은 staircase 의 flight 사이 landing 은 두 flight 각자의 띠의 교집합(새 키가 없으면 기존 식과 같다). 둔덕
   꼭대기 사각형의 꼭짓점 순서는 측방 축의 방향으로 정한다(모서리 거리로 정하면 옆으로 어긋난 둔덕에서 자기 교차).
-- `scripts/stairs_fit.py` 요약 줄: `registered N flights …` 뒤에 `[k of them ramp lanes, h hump tops]`. NAVI 가 읽는 접두는 그대로;
-  NAVI 에 표시되는 flight 수에 경사로가 포함된다.
+- **`scripts/stairs_fit.py` 요약 줄**: `registered N flights …` 뒤에 `[k of them ramp lanes (g gentle), h hump tops]`. NAVI 가 읽는 접두는
+  그대로이고, NAVI 에 표시되는 flight 수에 경사로가 포함된다.
+- **README**: 제목 · 표로 다시 짜고 런치 인자, 토픽, 지도 폴더 파일, 테스트, 문서 안내를 넣었다.
+
+### Fixed
+
+- **`terrain_map_loader` 가 같은 순간에 들어온 다른 지도 로드를 놓치던 것.** `/map` 은 latched 라 교체 알림이 한 번뿐인데, 그
+  메시지가 "우리 로드의 응답"을 읽기 전에 도착하면 버려졌다. orchestrator 의 `map.yaml` 로드가 우리 로드와 0.3 s 안에 겹친
+  기동(1F, 14:52)에서 Nav2 가 지형 비용 없는 원본 지도에 남아 계단이 전부 벽이 되고 모든 목표가 "no valid path" 로 실패했다.
+  이제 마지막 `/map` 의 모양(크기 · 원점 · 미지 칸 수)을 항상 기억하고 응답을 읽은 직후 다시 판정한다. 대역 서버로 확인: 수정 전
+  로드 1회(놓침) → 수정 후 2회(5 s 뒤 재로드).
+
+### 짝 변경 (navi_nav2 포크, 이 저장소 밖)
+
+상세는 navi_nav2 `CHANGELOG.md` 와 각 설계 절.
+
+- `nav2_level_route_planner` `level_route.blocked_flight: off|log|stop`, 기본 `log` (17.29): flight 위에 장애물이 있고, 그 flight 를
+  연 가상 경로는 층을 바꾸는데 실제 평면 경로는 flight 를 지나지 않으면 "경로 없음"으로 답한다. 이전에는 계단이 막히면 지도 벽의
+  틈(낙차 면)으로 가는 경로가 나와 로봇이 헤맸다(시뮬 `fto202`: 62 m · 255 s → 3.4 m · 37 s 뒤 목표 포기).
+  - 거부(`flight_blocked_no_detour`)는 2D 지도로만 정한다 (`obstacleForcesWall`, 17.36 ②): 장애물을 둔 채 지도의 벽을 안 넘는
+    계획이 없고, 막힌 flight 를 열면 있을 때만 거부한다. flight 수를 세던 `lacksFlight` · `sameLevelChange` 는 지웠다(합쳐진
+    등록에서 2구간 · 3구간이 달라 정상 경로를 거부했다). 지금 계획이 벽을 넘지 않으면 추가 계획을 하지 않는다(재계획마다 NavFn
+    2회를 더 돌려 계획기 루프가 2 Hz 로 떨어졌던 것을 고침).
+  - `wall_cross: avoid` 와 함께 켰을 때의 2차 확인 (17.34): 차선을 비운 가상 경로가 지도 표시를 넘는 지름길이어서 지날 수 있는
+    경사로(옆에 상자)에서도 "경로 없음"이 나왔다. 표시를 닫은 가상 경로를 한 번 더 만들어, 실제 경로와 층 변화가 정확히 같으면
+    실제 경로를 쓴다.
+- `nav2_level_route_planner` `level_route.wall_cross: off|log|avoid`, 기본 `log` (17.31): 목표의 층을 몰라 평면 경로로 넘어간
+  계획이 지도의 지형 표시(2D 지도 값 60 이상 = costmap 152 이상, 벽 아님)를 넘으면, 그 칸들을 닫고 NavFn 을 한 번 더 돌려 "넘지
+  않는 길"이 있고 `wall_cross_detour_max`(40 m) 이내로 길면 그 길을 쓴다. 없으면 이전 경로 그대로다(표시가 길을 막는 일은 없다).
+  시작 · 목표 0.6 m 안과 등록 flight 차선 안의 칸은 닫지 않는다. `log` 는 로그 한 줄만 낸다. 이전에는 단 위에서 아래 목표로 갈 때
+  경로가 단 둘레의 얇은 표시를 넘어 가장자리 쪽으로 갔다가 live 감지로 되돌아왔다(시뮬 26과제: 층이 다른 목표를 평면 경로로
+  따라간 시간 합 315 s).
+- `nav2_mppi_controller` `LaneAlignCritic.footprint_guard`, 기본 `true` (17.32): 축에서 진입 허용각보다 어긋난 몸이 등록 flight
+  구역 위에 오는 궤적에 벌점을 준다. 로봇이 통로 밖일 때와 flight 옆 · 모서리에서도 보고, flight 끝 앞에서는 제자리 회전 범위로
+  본다(끝에서 0.98 m). 발치 옆 · 뒤에서 다가갈 때 비뚤어진 몸이 구역에 걸치던 것(시뮬 발치 시험 21회 중 6회 → 최종 14회 중 0회).
+  critic 이 켜질 때만 돈다(실기 yaml 은 critic 이 주석이라 변화 없음).
+- `nav2_collision_monitor` `slowdown_floor_velocity`, 기본 `[0, 0]` = 끔 (17.35 ⑤): SLOWDOWN 폴리곤이 명령을 병진 0.2 m/s /
+  제자리 회전 0.4 rad/s 아래로 내리지 않는다(들어온 명령보다 빨라지지 않고, 하한 아래로 들어온 명령 · STOP · APPROACH 는 이전
+  그대로). haechi 값 `[0.2, 0.4]` 는 NAVI 프로파일이 넣는다(18.11). 이전에는 smoother 의 하한 명령 0.20 m/s 가 감속(비율 0.5)으로
+  0.10 m/s 가 되어 로봇이 걷지 않았다: 1F 지도 위층 벽 모서리 앞에서 300 s 정지 뒤 목표 실패 → 같은 구간 106 s 에 도착, 하한
+  아래로 나간 명령 301 s → 0 s. 명령이 이미 하한이면 SLOWDOWN 상태가 보고되지 않는다.
+- `nav2_level_route_planner` 의 층 판단을 지웠다 (2026-12-23, 18.22): 시작과 목표의 층을 층 지도에서 읽어 flight 를 고르던
+  부분과 파라미터 7개(`level_topic` · `level_tol` · `max_hops` · `query_radius` · `live_z_tol` · `hysteresis` · `level_timeout`)가
+  없어졌다. flight 옆면 벽, 대기점과 직선으로 다시 짜기, 위 `blocked_flight` · `wall_cross` 는 그대로이고, 두 규칙은 이제 새로 낸
+  NavFn 경로 모두에 적용된다.
+- `nav2_level_route_planner` 평면 계획의 Hybrid-A* 선택 사항과 검색별 시간 기록(`timing_log`)은 시험만 했다(1F 지도, Orin NX,
+  17.37 · 17.39). 소유자 결정(12-17, 실행 시간)으로 쓰지 않으며 커밋 전에 코드를 지웠다. 통로 안 되돌아가기 실패의 원인은
+  17.38(미수정)이다.
 
 ### 검증
-- 회귀: 저장된 매핑 기록 3종(1F 실기·1F 시뮬·계단 없는 ds1020)에서 flight·staircase 가 v0.3.2 와 동일(6/2, 6/2, 0).
-- 실 bag `~/map`(2026-11-23, 계단 둔덕 H 0.50 m + 21–22° 경사로 둔덕)을 매핑 경로(`mapping_bag`)로 재생: traversal 4 →
-  flight 4 — 계단 2(3단, 폭 1.05/1.15 m, 실시간 여유 0.115/0.165 m), 경사로 2(21.1°/22.2°, 길이 1.59/1.52 m, 폭 1.00/1.00 m,
-  T 0.015/0.022 m), 꼭대기 2. `map_terrain` 에서 경사면을 찍은 SLAM 벽 118 셀을 lane 비용으로 덮었고, Nav2 전역 costmap 모사
-  경로가 두 둔덕을 lane 중앙으로 지난다(10.2 m). 주행 시 prior(비용 8)가 매핑 궤적 중심을 계단 둔덕 79/79, 경사로 둔덕
-  115/116 표본에서 덮는다.
-- 적대적 리뷰(리뷰어 3 + 검증자 6)에서 확인된 5건을 반영했다: 위 둔덕 보조 규칙 2개, raster 2개, 그리고 lane 판정식이 "plain ramp"
-  라 한 면을 T 기준 없이 평면으로 강제 등록하던 경로 삭제(실제 계단의 lane 판정 오작동 때 3 m 계단이 0.45 m "ramp" 로 등록됐다).
-  경사로 lane 은 걸은 선을 포함해야 한다(5 cm 허용, 아니면 계단 경로) — 계단 바로 옆 경사로가 그 계단 면으로 등록되지 않게.
-  수정 뒤 회귀 3종 IDENTICAL, 둔덕 변형(꼭대기 0.54 m, 1.8 배 속도, 높이 0.75 배) 모두 flight 4·꼭대기 2.
+
+- 단위 시험: `cd elevation_mapping_cupy && python3 -m unittest discover -s tests` — 257건 통과, 1건 건너뜀(2026-12-23, PC; 층 지도
+  시험 17건을 지우고 3건을 넣기 전인 12-22 에는 271건).
+- 경사로 등록 회귀: 저장된 매핑 기록 3종(1F 실기 · 1F 시뮬 · 계단 없는 ds1020)에서 flight · staircase 가 v0.3.2 와 동일(6/2, 6/2, 0).
+- 경사로 등록, 실 bag `~/map`(2026-11-23, 계단 둔덕 H 0.50 m + 21–22° 경사로 둔덕)을 매핑 경로(`mapping_bag`)로 재생:
+  traversal 4 → flight 4 — 계단 2(3단, 폭 1.05/1.15 m, 실시간 여유 0.115/0.165 m), 경사로 2(21.1°/22.2°, 길이 1.59/1.52 m,
+  폭 1.00/1.00 m, T 0.015/0.022 m), 꼭대기 2. `map_terrain` 에서 경사면을 찍은 SLAM 벽 118 셀을 lane 비용으로 덮었고, Nav2 전역
+  costmap 모사 경로가 두 둔덕을 lane 중앙으로 지난다(10.2 m). 주행 시 prior(비용 8)가 매핑 궤적 중심을 계단 둔덕 79/79, 경사로
+  둔덕 115/116 표본에서 덮는다.
+- 경사로 등록의 적대적 리뷰(리뷰어 3 + 검증자 6)에서 확인된 5건을 반영했다: 둔덕 보조 규칙 2개, raster 2개, 그리고 lane 판정식이
+  "plain ramp" 라 한 면을 T 기준 없이 평면으로 강제 등록하던 경로 삭제(실제 계단의 lane 판정 오작동 때 3 m 계단이 0.45 m "ramp"
+  로 등록됐다). 수정 뒤 회귀 3종 IDENTICAL, 둔덕 변형(꼭대기 0.54 m, 1.8 배 속도, 높이 0.75 배) 모두 flight 4 · 꼭대기 2.
+- 위층에서 계단으로 내려가기 (1F bag 지도, 시뮬 1회씩, 17.36): 수정 전 내려가는 목표 5개 전부 실패 → 왼쪽 계단 내려가기 2회
+  도착(67 s · 74 s). 오른쪽 계단은 지도 `cur1217c` 의 합쳐진 등록(flight 2·3 + 계단참을 11단 · 디딤판 0.45 m 로 맞춤)이 시뮬레이터
+  계단보다 0.31 m 낮아(허용값 0.28 m) 통로가 계속 막혔다. 같은 bag 의 아침 등록(3구간)으로 바꾼 지도 `cur1217d` 에서는 84 s 에
+  내려갔다. 규칙과 허용값은 바꾸지 않았다.
 
 ### 한계
-- 이미 저장된 실기 지도는 다시 구울 수 없다(NAVI 가 저장 뒤 기록을 지운다). 새 코드로 한 번 다시 매핑해야 적용된다.
-- 약 14° 미만 경사는 탐지 규칙(궤적 기울기 0.2) 아래라 등록되지 않는다(그런 경사는 실시간 판정만으로 비용 0).
+
+- 이미 저장된 실기 지도는 다시 구울 수 없다(NAVI 가 저장 뒤 기록을 지운다). 경사로 등록 · 높이 기록은 새 코드로 한 번 다시
+  매핑해야 적용된다.
+- 1차 탐지 규칙은 궤적 기울기 0.2(11.3°) 이상이다. 그 아래 4.0°(기울기 0.07)까지는 `gentle_pass` 가 양 끝에 높이차 0.20 m
+  이상인 평지가 있을 때만 등록한다. 그보다 완만한 경사는 등록되지 않는다(실시간 판정만으로 비용 0).
 - T 의 경계는 엄밀하지 않다: 단 높이 약 0.10–0.11 m 의 낮은 계단 면은 T 가 0.029 m 아래로 나와 경사로 lane 으로 등록될 수
   있다(통행 lane 으로는 등록되며 띠가 오히려 넓다; `kind` 를 읽는 소비자는 없다).
-- 등록된 경사로 위의 물체는 계단과 똑같이 지형·scan 양쪽에서 보이지 않는다. 경사로 측면 벽은 추가하지 않는다; 연석이
-  SLAM 에 벽으로 안 찍힌 구간은 prior 비용으로만 남는다.
+- 등록된 경사로 위의 물체는 `stairs_obstacle` 이 `true` 가 아니면 계단과 똑같이 지형 · scan 양쪽에서 보이지 않는다. 경사로 측면
+  벽은 추가하지 않는다; 연석이 SLAM 에 벽으로 안 찍힌 구간은 prior 비용으로만 남는다.
+- 합쳐진 계단 등록은 `flight_obstacles` 허용값의 여유를 줄인다. 실제 건물에서 허용값을 넘는지는 확정하지 못했다(17.36 ③).
 
 ## [v0.3.2] - 2026-11-23
 
