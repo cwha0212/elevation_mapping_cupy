@@ -258,7 +258,7 @@ def generate_launch_description():
                 "dedup_voxel": LaunchConfiguration("dedup_voxel"),
                 "body_polygon": body_polygon,
                 "sensor_height": sensor_height,
-                "body_prior": LaunchConfiguration("body_prior"),
+                "body_prior": True,
                 "ground_prior": LaunchConfiguration("terrain_prior"),
                 "ceiling_clear": LaunchConfiguration("ceiling_clear"),
             },
@@ -349,8 +349,7 @@ def generate_launch_description():
         executable="stairs_prior_recorder.py",
         name="stairs_prior_recorder",
         output="screen",
-        condition=IfCondition(PythonExpression(["'", LaunchConfiguration("prior_record"), "'.lower() in ('true','1') and '",
-                                                LaunchConfiguration("stairs_record"), "'.lower() in ('true','1')"])),
+        condition=IfCondition(LaunchConfiguration("prior_record")),
         parameters=[stairs_yaml, {"use_sim_time": use_sim_time, "out_dir": LaunchConfiguration("prior_out_dir"),
                                   "sensor_height": sensor_height}],
     )
@@ -376,7 +375,7 @@ def generate_launch_description():
                      "flight_skirt_m": ParameterValue(LaunchConfiguration("flight_skirt"), value_type=float),
                      "flight_skirt_cost": ParameterValue(LaunchConfiguration("flight_skirt_cost"), value_type=int),
                      "flight_skirt_foot": ParameterValue(LaunchConfiguration("flight_skirt_foot"), value_type=float),
-                     "merge": LaunchConfiguration("global_merge"), "prior_file": LaunchConfiguration("terrain_prior"),
+                     "prior_file": LaunchConfiguration("terrain_prior"),
                      "judge_radius": LaunchConfiguration("judge_radius"),
                      "forget_s": ParameterValue(LaunchConfiguration("terrain_forget_s"), value_type=float),
                      "lethal_forget_s": ParameterValue(LaunchConfiguration("terrain_lethal_forget_s"), value_type=float),
@@ -498,14 +497,6 @@ def generate_launch_description():
             DeclareLaunchArgument("flight_skirt_foot", default_value="1.2",
                                   description="how far the flight_skirt strips run on past the foot line (m). 1.2 keeps the route to a "
                                               "goal beside a flight out of the reach where LaneAlignCritic forbids turning (0.98 m)."),
-            DeclareLaunchArgument("global_merge", default_value="override",
-                                  description="terrain_global_node: 'override' = a terrain-judged cell replaces the prior /map value "
-                                              "(dirty SLAM pgm is cleaned as the robot re-observes it); 'max' = /map lethal is permanent."),
-            DeclareLaunchArgument("body_prior", default_value="true",
-                                  description="write the standing ground under the body polygon on every pose update: the "
-                                              "plane of the body through sensor z - sensor_height, tilted with the body "
-                                              "(haechi_terrain/body_prior.py); the lidars never re-measure those cells "
-                                              "(2026-10-20, tilt 2026-12-12)."),
             DeclareLaunchArgument("graded_free", default_value="0.6",
                                   description="terrain grid: safety >= this -> cost 0; <= graded_lethal -> 100; linear between "
                                               "(graded_lethal < 0 = old binary cut at grid_threshold)."),
@@ -562,8 +553,6 @@ def generate_launch_description():
                                   description="stairs_prior_publisher obstacle_onset_far_s (s). Empty = stairs.yaml."),
             DeclareLaunchArgument("obstacle_tol_min", default_value="",
                                   description="stairs_prior_publisher obstacle_tol_min (m). Empty = stairs.yaml."),
-            DeclareLaunchArgument("stairs_record", default_value="true",
-                                  description="With prior_record:=true also register the walked stairs (map_stairs.yaml/png in prior_out_dir)."),
             DeclareLaunchArgument("terrain_forget_s", default_value="0.0",
                                   description="terrain_global_node: a live terrain cell not re-seen for this long falls back to the map (0 = keep forever)."),
             DeclareLaunchArgument("terrain_lethal_forget_s", default_value="30.0",

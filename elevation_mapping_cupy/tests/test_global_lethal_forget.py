@@ -39,7 +39,7 @@ class LethalForget(unittest.TestCase):
         n.prior = prior
         n.terr = np.full((H, W), -1, np.int8); n.seen = np.zeros((H, W)); n.lseen = np.full((H, W), np.nan)
         n.geom = (0.0, 0.0, RES, W, H)
-        n.forget, n.lethal_forget, n.mode, n.merge = 0.0, lethal_forget, mode, "override"
+        n.forget, n.lethal_forget, n.mode = 0.0, lethal_forget, mode
         n.lethal_as, n.lethal_votes, n.judge_radius = 99, 2, 0.0
         n.dmem, n.drop_apply, n.drop_last, n.drop_far_cost = None, True, None, 89
         n.skirt = None; n.n_in = 0; n.win = None

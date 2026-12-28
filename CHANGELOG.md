@@ -8,6 +8,35 @@ haechi 포크(elevation_mapping_cupy)의 주요 변경사항을 기록한다. �
 
 ## [Unreleased]
 
+다른 값을 쓰는 곳이 없는 스위치 10개를 지웠다. 켠 쪽 동작만 남겼으므로 기본 동작은 그대로다.
+
+### Changed
+
+- **`docs/design.md` 18.26** (2026-12-28): dev 만으로 달린 1F 확인 주행(7개 도착, 464.8 s)과, 오른쪽 위 계단을 내려갈 때의
+  멈칫거림 · 제어기 계산 실패 경고의 원인 분석. 위층에서는 계단 동쪽 구조물이 flight 위 장애물로 표시되고(17.36), 그 팽창이
+  차로 줄에 닿아 계획기가 그 계단의 게이트 경로를 만들지 못한다. 고치지 않았다.
+- **`docs/design.md` 18.27** (2026-12-28): 실제 1F bag 재생 1회로 본 같은 계단. 위층에서 다가갈 때 그 표시는 나오지 않았고
+  계획기는 게이트 경로(`g2:down`)를 만들었다. 18.26 의 현상은 지금으로서는 시뮬에서만 확인됐다. 계단을 올라온 직후의
+  넓은 표시(589칸, 약 32 s)는 로봇을 따라 올라온 사람이었다.
+
+### Removed
+
+- **켠 쪽으로만 쓰이던 스위치 10개** (2026-12-28). 런치 · 설정 · 하니스 어디에도 다른 값을 준 곳이 없었다. 지운 뒤에는 늘 켠 쪽으로 돈다.
+  - `haechi.launch.py` 인자 `body_prior`(몸 아래 칸에 선 바닥 높이를 쓴다) · `global_merge`(다시 본 칸은 지형 판정이 2D 지도를
+    대신한다. `max` 방식과 그 분기를 지웠다) · `stairs_record`(`prior_record` 이면 계단도 등록한다). 지운 인자를 명령줄에 적어도
+    에러 없이 무시된다.
+  - 노드 파라미터 `terrain_map_loader` 의 `watch`, `terrain_prior_recorder` 의 `save_on_shutdown` · `merge_map`,
+    `stairs_prior_recorder` 의 `save_on_shutdown` · `run_fit`, `stairs_scan_filter` 의 `enabled` · `defer_on_stairs`.
+    `stairs.yaml` 의 `run_fit` · `defer_on_stairs` 줄도 지웠다.
+  - 시험: `test_drop_guard` 의 전역 격자 조각 시험이 `max` 방식을 더는 돌지 않는다.
+  - 남긴 것과 이유는 NAVI `navi_lidar/docs/haechi_terrain_tuning.md` 3장(`prior_record` · `global_grid` · `load_nav2_map` ·
+    `audit` · `lite` · `ramps` · `gentle_pass` · `step_whole_cell`).
+
+### 짝 변경 (navi_nav2 포크, 이 저장소 밖)
+
+- 실험용 파라미터 `level_route.side_walls_only`(18.16 ~ 18.18 에서 쓴 값), `nav2_mppi_controller` 의 제어 틱 계측 로그,
+  `LaneAlignCritic.footprint_guard` 파라미터를 지웠다(2026-12-28).
+
 ## [v0.4.0] - 2026-12-24
 
 `Dev v0.4.0` — **낙차 가드 · 등록 계단 위의 장애물 · 한 목표로 층 건너기 · 경사로 등록.** 새 규칙은 실기 확인 전이라 런치 기본이 `log`(계산과

@@ -6,7 +6,7 @@ landing ahead fall in that band: the obstacle layer would mark the flight lethal
 robot at the first riser. A beam that ends in a stairs cell (stairs_topic >= min_band, dilated by dilate_cells) is therefore
 set to +inf, not NaN: the collision monitor ignores out-of-range values and the obstacle layer (inf_is_valid: true) uses them
 as clearing rays.
-defer_on_stairs: while the robot is on a stair segment (/terrain/on_stairs) the band also catches the floor below, so only
+While the robot is on a stair segment (/terrain/on_stairs) the band also catches the floor below, so only
 beams that end on a wall of /map pass; without a /map, beams that end where the terrain grid is < free_below are dropped.
 With no fresh stairs grid (stale_s) the scan is republished unchanged, so Nav2 always has /scan_nav.
 
@@ -37,8 +37,6 @@ class StairsScanFilter(Node):
         self.min_band = int(self.declare_parameter("min_band", 50).value)
         self.dilate = int(self.declare_parameter("dilate_cells", 2).value)
         self.stale_s = float(self.declare_parameter("stale_s", 1.0).value)
-        self.enabled = bool(self.declare_parameter("enabled", True).value)
-        self.defer = bool(self.declare_parameter("defer_on_stairs", True).value)
         self.free_below = int(self.declare_parameter("free_below", 50).value)
         self.terrain_topic = self.declare_parameter("terrain_topic", "/terrain/local_grid").value
         self.terrain = None
@@ -57,8 +55,8 @@ class StairsScanFilter(Node):
         self.pub = self.create_publisher(LaserScan, self.scan_out, qos_profile_sensor_data)
         self.create_subscription(LaserScan, self.scan_in, self.on_scan, qos_profile_sensor_data)
         self.n = self.n_drop = 0
-        self.get_logger().info("%s -> %s: beams ending on stairs (%s >= %d) +%d cells set to +inf (enabled %s)" % (
-            self.scan_in, self.scan_out, self.stairs_topic, self.min_band, self.dilate, self.enabled))
+        self.get_logger().info("%s -> %s: beams ending on stairs (%s >= %d) +%d cells set to +inf" % (
+            self.scan_in, self.scan_out, self.stairs_topic, self.min_band, self.dilate))
 
     def on_grid(self, m, key):
         a = np.array(m.data, np.int8).reshape(m.info.height, m.info.width)
@@ -89,7 +87,7 @@ class StairsScanFilter(Node):
     def on_scan(self, s):
         out = s
         live = [v for v in self.masks.values() if self.now_s() - v[0] <= self.stale_s]
-        if self.enabled and live:
+        if live:
             frame = live[0][5] or "map"
             # No timeout: the TF listener runs on this single-threaded node, so a wait always runs out, and the late scans
             # exceed the collision monitor's source_timeout. The latest TF is a fine fallback: map moves slowly against
@@ -115,7 +113,7 @@ class StairsScanFilter(Node):
                     drop |= fin & self.lookup(mask, ox, oy, res, X, Y)
                 t_on, on_stairs = self.on_stairs
                 on_stairs = on_stairs and (self.now_s() - t_on <= self.stale_s)
-                if self.defer and on_stairs:
+                if on_stairs:
                     if self.map is not None:
                         wmask, mox, moy, mres = self.map
                         d2 = fin & ~drop & ~self.lookup(wmask, mox, moy, mres, X, Y)

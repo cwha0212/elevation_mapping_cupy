@@ -2,12 +2,12 @@
 """Replace Nav2's 2D map with the elevation stack's map_terrain.yaml (LOCALIZATION, only when a terrain prior is given).
 
 The orchestrator loads the SLAM map.yaml into map_server when localization starts; this node replaces it with
-map_terrain.yaml (SLAM walls + terrain cost, terrain_map_merge.py) from the same folder.
+map_terrain.yaml (SLAM walls + terrain cost, terrain_map_merge.py) from the same folder, again whenever /map is replaced
+by another map.
 
   map2d_yaml         the file to load; '' = <dir of terrain_prior>/map_terrain.yaml
   terrain_prior      the prior yaml: gives the folder, and the source to build map_terrain.yaml from if it is missing
   load_map_service   nav2_msgs/srv/LoadMap
-  watch              reload ours whenever /map is replaced by another map
   reload_cooldown_s  at most one reload per this time [s], so two loaders can never fight
   retry_s            retry period [s] while map_server is not up or the load fails
 """
@@ -27,7 +27,6 @@ class TerrainMapLoader(Node):
         self.declare_parameter("map2d_yaml", "")
         self.declare_parameter("terrain_prior", "")
         self.declare_parameter("load_map_service", "/map_server/load_map")
-        self.declare_parameter("watch", True)
         self.declare_parameter("retry_s", 3.0)
         self.declare_parameter("reload_cooldown_s", 5.0)
         g = lambda n: self.get_parameter(n).value  # noqa: E731
@@ -48,12 +47,11 @@ class TerrainMapLoader(Node):
         from nav2_msgs.srv import LoadMap
         self.LoadMap = LoadMap
         self.cli = self.create_client(LoadMap, str(g("load_map_service")))
-        if bool(g("watch")):
-            self.create_subscription(OccupancyGrid, "/map", self.on_map,
-                                     QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(OccupancyGrid, "/map", self.on_map,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.timer = self.create_timer(min(self.retry, 1.0), self.tick)
         self.last_try = 0.0
-        self.get_logger().info("will load %s into %s%s" % (self.yml, g("load_map_service"), " and keep it there (watch)" if g("watch") else ""))
+        self.get_logger().info("will load %s into %s and keep it there" % (self.yml, g("load_map_service")))
 
     def _build(self, yml, prior):
         d = os.path.dirname(yml); map_yaml = os.path.join(d, "map.yaml")

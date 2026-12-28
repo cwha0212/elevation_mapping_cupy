@@ -361,27 +361,26 @@ class GlobalGridWindow(unittest.TestCase):
         cls = [v for v in vars(mod).values() if isinstance(v, type) and hasattr(v, "merged")][0]
         rng = np.random.default_rng(3)
         H, W = 40, 60
-        for merge in ("override", "max"):
-            for forget in (0.0, 5.0):
-                n = cls.__new__(cls)                         # the merge only: no node, no ROS
-                n.map = rng.choice(np.array([-1, 0, 100], np.int8), (H, W))
-                n.prior = rng.choice(np.array([-1, 30, 89], np.int8), (H, W))
-                n.terr = rng.choice(np.array([-1, 0, 40, 99], np.int8), (H, W))
-                n.seen = rng.choice(np.array([0.0, 1.0, 9.0]), (H, W))
-                n.forget, n.lethal_as, n.merge, n.drop_apply = forget, 99, merge, True
-                n.lethal_forget, n.mode, n.keep = forget, "last", (rng.random((H, W)) < 0.1 if forget else None)
-                n.lseen = np.where(n.terr == 99, n.seen, np.nan)
-                n.now_s = lambda: 10.0
-                n.dmem = type("M", (), {"confirmed": rng.random((H, W)) < 0.05})()
-                n.skirt = np.where(rng.random((H, W)) < 0.1, 89, 0).astype(np.int8)
-                n.fobs = rng.random((H, W)) < 0.03           # obstacles on registered flights
-                full = n.merged()
-                self.assertEqual(full.shape, (H, W))
-                self.assertTrue((full[n.dmem.confirmed] == 100).all())
-                self.assertTrue((full[n.fobs] == 100).all())
-                self.assertTrue((full[n.skirt > 0] >= 89).all())
-                for r0, r1, c0, c1 in ((0, H, 0, W), (3, 17, 20, 55), (39, 40, 0, 1)):
-                    self.assertTrue(np.array_equal(n.merged(np.s_[r0:r1, c0:c1]), full[r0:r1, c0:c1]))
+        for forget in (0.0, 5.0):
+            n = cls.__new__(cls)                         # the merge only: no node, no ROS
+            n.map = rng.choice(np.array([-1, 0, 100], np.int8), (H, W))
+            n.prior = rng.choice(np.array([-1, 30, 89], np.int8), (H, W))
+            n.terr = rng.choice(np.array([-1, 0, 40, 99], np.int8), (H, W))
+            n.seen = rng.choice(np.array([0.0, 1.0, 9.0]), (H, W))
+            n.forget, n.lethal_as, n.drop_apply = forget, 99, True
+            n.lethal_forget, n.mode, n.keep = forget, "last", (rng.random((H, W)) < 0.1 if forget else None)
+            n.lseen = np.where(n.terr == 99, n.seen, np.nan)
+            n.now_s = lambda: 10.0
+            n.dmem = type("M", (), {"confirmed": rng.random((H, W)) < 0.05})()
+            n.skirt = np.where(rng.random((H, W)) < 0.1, 89, 0).astype(np.int8)
+            n.fobs = rng.random((H, W)) < 0.03           # obstacles on registered flights
+            full = n.merged()
+            self.assertEqual(full.shape, (H, W))
+            self.assertTrue((full[n.dmem.confirmed] == 100).all())
+            self.assertTrue((full[n.fobs] == 100).all())
+            self.assertTrue((full[n.skirt > 0] >= 89).all())
+            for r0, r1, c0, c1 in ((0, H, 0, W), (3, 17, 20, 55), (39, 40, 0, 1)):
+                self.assertTrue(np.array_equal(n.merged(np.s_[r0:r1, c0:c1]), full[r0:r1, c0:c1]))
 
 
 

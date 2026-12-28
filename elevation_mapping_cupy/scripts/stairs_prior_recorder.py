@@ -3,7 +3,7 @@
 
 Keeps the robot's 3D trajectory (TF map <- cloud frame at every cloud stamp) and the clouds accumulated in the map frame as
 voxels within max_range [m] (centroid, point count, number of clouds, first/last time seen).
-A save (Trigger ~/save, or at shutdown with save_on_shutdown) writes <out_dir>/stairs_record.npz (temporary: the fit removes
+A save (Trigger ~/save, or at shutdown) writes <out_dir>/stairs_record.npz (temporary: the fit removes
 it on success, keeps it for an offline refit on failure) and starts stairs_fit.py on it in a detached process, because the
 fit takes longer than launch waits at shutdown. The fit writes
   <out_dir>/map_stairs.yaml   flights + staircases in the map frame, read by stairs_prior_publisher.py
@@ -48,13 +48,11 @@ class StairsRecorder(Node):
         self.min_range = float(g("min_range", 0.3))
         self.sensor_height = float(g("sensor_height", 0.74))
         self.merge_every = int(g("merge_every", 20))
-        self.save_on_shutdown = bool(g("save_on_shutdown", True))
         self.max_tf_age = float(g("max_tf_age", 0.15))
         # Memory bound: every prune_every merges (0 = never) drop voxels last seen > keep_recent_s ago and farther than keep_r
         # [m] from every stair traversal. keep_r must cover what the fit reads: +-2 m along, +-2.5 m across a flight.
         self.prune_every = int(g("prune_every", 10)); self.keep_recent_s = float(g("keep_recent_s", 60.0)); self.keep_r = float(g("keep_r", 4.0))
         self.n_pruned = 0
-        self.run_fit = bool(g("run_fit", True))
         self.tf = tf2_ros.Buffer(cache_time=rclpy.duration.Duration(seconds=30.0)); # TF on its own node: Humble's spin_thread listener spins the node it is given; with `self` that thread would
         # also run the cloud callbacks and the buffer would fall behind the clouds
         self.tf_node = rclpy.create_node("stairs_prior_recorder_tf", parameter_overrides=[
@@ -257,13 +255,12 @@ class StairsRecorder(Node):
                  frames=self.frames[keep], t_first=self.tfirst[keep] - t0, t_last=self.tlast[keep] - t0)
         msg = "stairs record saved: %s (%d poses, %d voxels, z %.2f .. %.2f)" % (path, len(tr), int(keep.sum()), tr[:, 3].min(), tr[:, 3].max())
         self.get_logger().info(msg); self.saved = True
-        if self.run_fit:
-            # the fit writes stairs_fit.log itself; stairs_fit.err only catches a crash
-            fit = os.path.join(os.path.dirname(os.path.realpath(__file__)), "stairs_fit.py")
-            err = open(os.path.join(self.out_dir, "stairs_fit.err"), "w")
-            subprocess.Popen([sys.executable, fit, "--record", path, "--out", self.out_dir, "--delete_record"], stdout=subprocess.DEVNULL,
-                             stderr=err, stdin=subprocess.DEVNULL, start_new_session=True)
-            msg += "; stairs_fit.py started (map_stairs.yaml/png, log stairs_fit.log; the record is removed on success)"
+        # the fit writes stairs_fit.log itself; stairs_fit.err only catches a crash
+        fit = os.path.join(os.path.dirname(os.path.realpath(__file__)), "stairs_fit.py")
+        err = open(os.path.join(self.out_dir, "stairs_fit.err"), "w")
+        subprocess.Popen([sys.executable, fit, "--record", path, "--out", self.out_dir, "--delete_record"], stdout=subprocess.DEVNULL,
+                         stderr=err, stdin=subprocess.DEVNULL, start_new_session=True)
+        msg += "; stairs_fit.py started (map_stairs.yaml/png, log stairs_fit.log; the record is removed on success)"
         return True, msg
 
     def on_save(self, req, res):
@@ -281,7 +278,7 @@ def main():
             import traceback
             n.get_logger().error("stopped by %s:\n%s" % (e, traceback.format_exc()))
     finally:
-        if n.save_on_shutdown and not n.saved:
+        if not n.saved:
             # ros2 launch sends a second SIGINT, then SIGTERM after sigterm_timeout: neither may abort the save mid-write
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)

@@ -100,7 +100,6 @@ class TerrainGlobal(Node):
         # 99: StaticLayer (trinary off) scales it to 251, below the inscribed 253 NavFn treats as a wall, so a narrow lane
         # never seals the robot in. The hard constraint is the local costmap's terrain layer (100) and the global /scan layer.
         self.declare_parameter("lethal_as", 99)
-        self.declare_parameter("merge", "override")
         self.declare_parameter("prior_file", "")
         self.declare_parameter("prior_cap", 89)
         self.declare_parameter("judge_radius", 4.0)
@@ -123,7 +122,7 @@ class TerrainGlobal(Node):
         self.declare_parameter("flight_obstacle_topic", "")
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.mode, self.forget = str(g("mode")), float(g("forget_s"))
-        self.lethal_votes = int(g("lethal_votes")); self.lethal_as = int(g("lethal_as")); self.merge = str(g("merge"))
+        self.lethal_votes = int(g("lethal_votes")); self.lethal_as = int(g("lethal_as"))
         self.judge_radius = float(g("judge_radius"))
         self.lethal_forget = float(g("lethal_forget_s"))
         self.keep_m = float(g("lethal_forget_keep_m"))
@@ -446,11 +445,8 @@ class TerrainGlobal(Node):
         else:
             prior = self.prior[sl]
             base = np.where((prior >= 0) & (cmap <= 0), prior, cmap)
-        if self.merge == "override":
-            keep_wall = wall & (terr > 0)
-            out = np.where((terr >= 0) & ~keep_wall, terr, base).astype(np.int8)
-        else:
-            out = np.where(terr >= 0, np.maximum(base, terr), base).astype(np.int8)
+        keep_wall = wall & (terr > 0)
+        out = np.where((terr >= 0) & ~keep_wall, terr, base).astype(np.int8)
         if self.skirt is not None:
             sk = self.skirt[sl]; up = sk > np.maximum(out, 0)      # after the live merge (a live 'free' must not erase it); raises only
             out[up] = sk[up]
@@ -475,8 +471,8 @@ class TerrainGlobal(Node):
             drop = "" if self.dmem is None else ", drop confirmed %d%s" % (
                 int(np.count_nonzero(self.dmem.confirmed)), "" if self.drop_apply else " (log mode, not applied)")
             forgotten = int(((self.terr >= 0) & (terr < 0)).sum())
-            self.get_logger().info("global grid: %d terrain updates, lethal %d, judged %d, forgotten %d, prior-map occupied cells cleared by terrain %d (merge %s)%s" % (
-                self.n_in, int((out >= self.lethal_as).sum()), int((self.terr >= 0).sum()), forgotten, cleared, self.merge, drop))
+            self.get_logger().info("global grid: %d terrain updates, lethal %d, judged %d, forgotten %d, prior-map occupied cells cleared by terrain %d%s" % (
+                self.n_in, int((out >= self.lethal_as).sum()), int((self.terr >= 0).sum()), forgotten, cleared, drop))
 
 
 def main():

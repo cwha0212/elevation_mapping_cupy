@@ -2,7 +2,7 @@
 # HAECHI_STAIRS_YAML=<file> points every reader at another copy.
 # Every top-level key must look like a node with ros__parameters, also the non-node sections: rcl refuses anything else.
 
-# mapping (prior_record:=true stairs_record:=true)
+# mapping (prior_record:=true)
 stairs_prior_recorder:
   ros__parameters:
     voxel: 0.05            # accumulation voxel [m]
@@ -13,7 +13,6 @@ stairs_prior_recorder:
     prune_every: 10        # merges between prunes (memory bound: voxels near the stair traversals are kept)
     keep_recent_s: 60.0
     keep_r: 4.0
-    run_fit: true          # start stairs_fit at save
 
 # mapping: the fit, not a ROS node (sensor_height comes from the record)
 stairs_fit:
@@ -191,7 +190,6 @@ stairs_scan_filter:
     min_band: 50           # stairs grid value that counts as stairs
     dilate_cells: 2        # stairs mask grown by this many cells before the beam test
     stale_s: 1.0           # no stairs grid / on_stairs newer than this: scan passes unchanged
-    defer_on_stairs: true  # on a segment, beams not ending on a map wall are dropped (the 2D band is unreliable there)
     free_below: 50
 
 # navigation: re-clear the elevation map on height change, publish /terrain/on_stairs

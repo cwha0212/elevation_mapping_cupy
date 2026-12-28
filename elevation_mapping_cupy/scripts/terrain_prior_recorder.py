@@ -16,8 +16,8 @@ unknown (/map decides). Lethal is never baked: that is the live terrain's and /s
 judge_radius [m]: only cells this close to the map centre (= the robot) count: the outer ring is seen at grazing angles and
 reads as non-drivable, which a standing robot would bake into a cost ring.
 
-Saves on ~/save (Trigger) and, with save_on_shutdown, on SIGINT. Subscribes best-effort: the 1 MB GridMap at 10 Hz overflows
-reliable readers on the board. With merge_map the save also writes map_terrain.png/yaml if merge_map_yaml is already in
+Saves on ~/save (Trigger) and on SIGINT. Subscribes best-effort: the 1 MB GridMap at 10 Hz overflows
+reliable readers on the board. The save also writes map_terrain.png/yaml if merge_map_yaml is already in
 out_dir; otherwise run `terrain_map_merge.py <map_dir>` afterwards.
 """
 import os
@@ -48,9 +48,7 @@ class PriorRecorder(Node):
         self.declare_parameter("lethal_below", 0.2)
         self.declare_parameter("cap", 89)
         self.declare_parameter("minority_cap", 60)
-        self.declare_parameter("save_on_shutdown", True)
         self.declare_parameter("judge_radius", 4.0)   # 0 = count the whole window
-        self.declare_parameter("merge_map", True)
         self.declare_parameter("merge_map_yaml", "map.yaml")
         g = lambda n: self.get_parameter(n).value  # noqa: E731
         self.out_dir, self.res, self.grow = str(g("out_dir")), float(g("res")), float(g("grow_m"))
@@ -170,8 +168,6 @@ class PriorRecorder(Node):
 
     def _merge_map(self):
         """Returns the text to append to the save message; a failure is reported there, never raised."""
-        if not self.get_parameter("merge_map").value:
-            return ""
         map_yaml = os.path.join(self.out_dir, str(self.get_parameter("merge_map_yaml").value))
         if not os.path.isfile(map_yaml):
             self.get_logger().info("no %s yet: run terrain_map_merge.py %s once the SLAM 2D map is saved" % (map_yaml, self.out_dir))
@@ -196,14 +192,13 @@ def main():
     except (KeyboardInterrupt, Exception):      # rclpy raises ExternalShutdownException on SIGINT
         pass
     finally:
-        if n.get_parameter("save_on_shutdown").value:
-            # ros2 launch sends a second SIGINT, then SIGTERM after sigterm_timeout: neither may abort the save mid-write
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            try:
-                n.save()
-            except Exception as e:              # noqa: BLE001
-                print("terrain_prior_recorder: save failed: %s" % e)
+        # ros2 launch sends a second SIGINT, then SIGTERM after sigterm_timeout: neither may abort the save mid-write
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            n.save()
+        except Exception as e:              # noqa: BLE001
+            print("terrain_prior_recorder: save failed: %s" % e)
     try:
         n.destroy_node(); rclpy.shutdown()
     except BaseException:                       # a second SIGINT from launch lands here
